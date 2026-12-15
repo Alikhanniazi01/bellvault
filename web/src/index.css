@@ -1,0 +1,55 @@
+@import "tailwindcss";
+
+:root {
+  --canvas: #f5f7fa;
+  --surface: #ffffff;
+  --surface-subtle: #edf1f7;
+  --border: #d8e0ec;
+  --ink: #0e1726;
+  --ink-muted: #4b5a73;
+  --cobalt: #1e40af;
+  --cobalt-soft: #e8eefc;
+  --emerald: #047857;
+  --emerald-soft: #e6f6f0;
+  --crimson: #b91c1c;
+  --crimson-soft: #fdecec;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+body {
+  margin: 0;
+  background-color: var(--canvas);
+  color: var(--ink);
+  font-family: "IBM Plex Sans", -apple-system, BlinkMacSystemFont, sans-serif;
+  -webkit-font-smoothing: antialiased;
+}
+
+h1,
+h2,
+h3,
+.font-display {
+  font-family: "Space Grotesk", "IBM Plex Sans", sans-serif;
+}
+
+.font-hash {
+  font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+.panel {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+}
+
+button:focus-visible,
+a:focus-visible {
+  outline: 2px solid var(--cobalt);
+  outline-offset: 2px;
+}

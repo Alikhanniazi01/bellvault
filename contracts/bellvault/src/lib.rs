@@ -1,0 +1,455 @@
+#![no_std]
+
+mod types;
+
+#[cfg(test)]
+mod test;
+
+use soroban_sdk::{
+    contract, contractimpl, symbol_short, token, Address, Bytes, BytesN, Env, MuxedAddress, Symbol,
+    Vec,
+};
+pub use types::{AgentPolicy, DataKey, PaymentReceipt, VaultConfig, VaultError, PQ_CONTEXT};
+
+const MAX_RECENT_RECEIPTS: u32 = 25;
+
+#[contract]
+pub struct BellVault;
+
+fn load_config(env: &Env) -> Result<VaultConfig, VaultError> {
+    env.storage()
+        .instance()
+        .get(&DataKey::Config)
+        .ok_or(VaultError::NotInitialized)
+}
+
+fn save_config(env: &Env, cfg: &VaultConfig) {
+    env.storage().instance().set(&DataKey::Config, cfg);
+}
+
+fn load_agent(env: &Env, agent_id: u64) -> Result<AgentPolicy, VaultError> {
+    env.storage()
+        .persistent()
+        .get(&DataKey::Agent(agent_id))
+        .ok_or(VaultError::AgentNotFound)
+}
+
+fn save_agent(env: &Env, agent: &AgentPolicy) {
+    env.storage()
+        .persistent()
+        .set(&DataKey::Agent(agent.agent_id), agent);
+}
+
+/// Builds the canonical domain-bound prefix:
+/// `b"BELLVAULT|" || action || b"|" || contract_strkey_utf8 || b"|" || nonce_be`
+fn build_pq_prefix(env: &Env, action: &[u8], nonce: u64) -> Bytes {
+    let mut msg = Bytes::new(env);
+    msg.extend_from_slice(b"BELLVAULT|");
+    msg.extend_from_slice(action);
+    msg.extend_from_slice(b"|");
+    let contract_str = env.current_contract_address().to_string();
+    msg.append(&contract_str.to_bytes());
+    msg.extend_from_slice(b"|");
+    msg.extend_from_slice(&nonce.to_be_bytes());
+    msg
+}
+
+fn verify_pq_sig(env: &Env, pq_pubkey: &BytesN<1952>, msg: &Bytes, signature: &BytesN<3309>) {
+    let context = Bytes::from_slice(env, PQ_CONTEXT);
+    env.crypto()
+        .ml_dsa_65_verify(pq_pubkey, msg, signature, &context);
+}
+
+#[contractimpl]
+impl BellVault {
+    /// Initializes BellVault with an operational owner, SEP-41 token (e.g. XLM SAC),
+    /// and a NIST FIPS 204 ML-DSA-65 (1,952-byte) post-quantum governance public key.
+    pub fn init(
+        env: Env,
+        owner: Address,
+        token: Address,
+        pq_pubkey: BytesN<1952>,
+    ) -> Result<(), VaultError> {
+        if env.storage().instance().has(&DataKey::Config) {
+            return Err(VaultError::AlreadyInitialized);
+        }
+        owner.require_auth();
+
+        let cfg = VaultConfig {
+            owner,
+            pq_pubkey,
+            token,
+            frozen: false,
+            pq_nonce: 0,
+            total_deposited: 0,
+            total_spent: 0,
+            payment_count: 0,
+        };
+        save_config(&env, &cfg);
+        env.storage()
+            .instance()
+            .set(&DataKey::AgentIds, &Vec::<u64>::new(&env));
+        env.storage()
+            .instance()
+            .set(&DataKey::RecentReceipts, &Vec::<PaymentReceipt>::new(&env));
+
+        env.events().publish((symbol_short!("init"),), (cfg.token,));
+        Ok(())
+    }
+
+    /// Registers a new virtual agent sub-account mapped to CAP-0084 muxed ID `agent_id`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn register_agent(
+        env: Env,
+        agent_id: u64,
+        label: Symbol,
+        operator: Address,
+        per_tx_limit: i128,
+        window_limit: i128,
+        window_ledgers: u32,
+        restrict_recipient: bool,
+        allowed_recipient: Address,
+    ) -> Result<AgentPolicy, VaultError> {
+        let cfg = load_config(&env)?;
+        cfg.owner.require_auth();
+
+        if per_tx_limit <= 0 || window_limit <= 0 || window_ledgers == 0 {
+            return Err(VaultError::InvalidAmount);
+        }
+        if env.storage().persistent().has(&DataKey::Agent(agent_id)) {
+            return Err(VaultError::AgentAlreadyExists);
+        }
+
+        let policy = AgentPolicy {
+            agent_id,
+            label: label.clone(),
+            operator,
+            balance: 0,
+            per_tx_limit,
+            window_limit,
+            window_ledgers,
+            window_start_ledger: env.ledger().sequence(),
+            window_spent: 0,
+            total_spent: 0,
+            tx_count: 0,
+            active: true,
+            restrict_recipient,
+            allowed_recipient,
+        };
+        save_agent(&env, &policy);
+
+        let mut ids: Vec<u64> = env
+            .storage()
+            .instance()
+            .get(&DataKey::AgentIds)
+            .unwrap_or_else(|| Vec::new(&env));
+        ids.push_back(agent_id);
+        env.storage().instance().set(&DataKey::AgentIds, &ids);
+
+        env.events()
+            .publish((symbol_short!("agent_reg"), agent_id), (label, per_tx_limit, window_limit));
+        Ok(policy)
+    }
+
+    /// CAP-0084: Deposits funds into a specific agent's virtual sub-account using its
+    /// Protocol 30 Muxed Contract Address (`W...` strkey).
+    ///
+    /// One contract holds all pooled reserves while routing credits deterministically by `u64` mux ID.
+    pub fn deposit_muxed(
+        env: Env,
+        from: Address,
+        vault_subaccount: MuxedAddress,
+        amount: i128,
+    ) -> Result<i128, VaultError> {
+        if amount <= 0 {
+            return Err(VaultError::InvalidAmount);
+        }
+        from.require_auth();
+
+        let mut cfg = load_config(&env)?;
+
+        // Verify CAP-0084 muxed contract address targets THIS vault contract
+        if vault_subaccount.address() != env.current_contract_address() {
+            return Err(VaultError::InvalidMuxedTarget);
+        }
+        let agent_id = vault_subaccount.id().ok_or(VaultError::MissingMuxId)?;
+        let mut agent = load_agent(&env, agent_id)?;
+
+        // Pull SEP-41 tokens from depositor into this vault contract
+        let token_client = token::Client::new(&env, &cfg.token);
+        token_client.transfer(&from, &env.current_contract_address(), &amount);
+
+        agent.balance += amount;
+        cfg.total_deposited += amount;
+
+        save_agent(&env, &agent);
+        save_config(&env, &cfg);
+
+        let mux_strkey = vault_subaccount.to_strkey();
+        env.events().publish(
+            (symbol_short!("dep_mux"), agent_id),
+            (from, mux_strkey, amount, agent.balance),
+        );
+        Ok(agent.balance)
+    }
+
+    /// Executes an x402 micropayment from an AI agent's isolated muxed sub-account.
+    ///
+    /// Enforces on-chain: global freeze, agent active status, per-transaction cap,
+    /// rolling ledger-window cap, optional recipient allowlist, balance, and invoice replay protection.
+    pub fn agent_pay(
+        env: Env,
+        agent_id: u64,
+        recipient: Address,
+        amount: i128,
+        resource_hash: BytesN<32>,
+    ) -> Result<PaymentReceipt, VaultError> {
+        if amount <= 0 {
+            return Err(VaultError::InvalidAmount);
+        }
+
+        let mut cfg = load_config(&env)?;
+        if cfg.frozen {
+            return Err(VaultError::VaultFrozen);
+        }
+
+        let mut agent = load_agent(&env, agent_id)?;
+        agent.operator.require_auth();
+
+        if !agent.active {
+            return Err(VaultError::AgentPaused);
+        }
+        if agent.restrict_recipient && recipient != agent.allowed_recipient {
+            return Err(VaultError::RecipientNotAllowed);
+        }
+        if amount > agent.per_tx_limit {
+            return Err(VaultError::ExceedsPerTxLimit);
+        }
+        if amount > agent.balance {
+            return Err(VaultError::InsufficientAgentBalance);
+        }
+        if env
+            .storage()
+            .persistent()
+            .has(&DataKey::Receipt(resource_hash.clone()))
+        {
+            return Err(VaultError::InvoiceAlreadyPaid);
+        }
+
+        // Rolling ledger window check
+        let current_ledger = env.ledger().sequence();
+        if current_ledger >= agent.window_start_ledger.saturating_add(agent.window_ledgers) {
+            agent.window_start_ledger = current_ledger;
+            agent.window_spent = 0;
+        }
+        if agent.window_spent + amount > agent.window_limit {
+            return Err(VaultError::ExceedsWindowLimit);
+        }
+
+        // Settle payment via SEP-41 token transfer
+        let token_client = token::Client::new(&env, &cfg.token);
+        token_client.transfer(&env.current_contract_address(), &recipient, &amount);
+
+        agent.balance -= amount;
+        agent.window_spent += amount;
+        agent.total_spent += amount;
+        agent.tx_count += 1;
+
+        cfg.total_spent += amount;
+        cfg.payment_count += 1;
+
+        let receipt = PaymentReceipt {
+            payment_id: cfg.payment_count,
+            agent_id,
+            recipient: recipient.clone(),
+            amount,
+            resource_hash: resource_hash.clone(),
+            ledger: current_ledger,
+        };
+
+        save_agent(&env, &agent);
+        save_config(&env, &cfg);
+        env.storage()
+            .persistent()
+            .set(&DataKey::Receipt(resource_hash.clone()), &receipt);
+
+        let mut recent: Vec<PaymentReceipt> = env
+            .storage()
+            .instance()
+            .get(&DataKey::RecentReceipts)
+            .unwrap_or_else(|| Vec::new(&env));
+        recent.push_back(receipt.clone());
+        if recent.len() > MAX_RECENT_RECEIPTS {
+            recent.pop_front();
+        }
+        env.storage()
+            .instance()
+            .set(&DataKey::RecentReceipts, &recent);
+
+        env.events().publish(
+            (symbol_short!("x402_pay"), agent_id),
+            (recipient, amount, resource_hash, current_ledger),
+        );
+
+        Ok(receipt)
+    }
+
+    /// CAP-0087: Post-Quantum (FIPS 204 ML-DSA-65) emergency kill-switch / unfreeze.
+    ///
+    /// Verified natively on-chain by Stellar Protocol 30's `ml_dsa_65_verify` host function.
+    pub fn pq_set_freeze(
+        env: Env,
+        frozen: bool,
+        nonce: u64,
+        signature: BytesN<3309>,
+    ) -> Result<bool, VaultError> {
+        let mut cfg = load_config(&env)?;
+        if nonce != cfg.pq_nonce {
+            return Err(VaultError::InvalidNonce);
+        }
+
+        let mut msg = build_pq_prefix(&env, b"FREEZE", nonce);
+        msg.push_back(if frozen { 1u8 } else { 0u8 });
+
+        verify_pq_sig(&env, &cfg.pq_pubkey, &msg, &signature);
+
+        cfg.pq_nonce += 1;
+        cfg.frozen = frozen;
+        save_config(&env, &cfg);
+
+        env.events()
+            .publish((symbol_short!("pq_freeze"),), (frozen, cfg.pq_nonce));
+        Ok(frozen)
+    }
+
+    /// CAP-0087: Post-Quantum (FIPS 204 ML-DSA-65) policy update for any agent sub-account.
+    pub fn pq_update_policy(
+        env: Env,
+        agent_id: u64,
+        per_tx_limit: i128,
+        window_limit: i128,
+        active: bool,
+        nonce: u64,
+        signature: BytesN<3309>,
+    ) -> Result<AgentPolicy, VaultError> {
+        if per_tx_limit <= 0 || window_limit <= 0 {
+            return Err(VaultError::InvalidAmount);
+        }
+        let mut cfg = load_config(&env)?;
+        if nonce != cfg.pq_nonce {
+            return Err(VaultError::InvalidNonce);
+        }
+        let mut agent = load_agent(&env, agent_id)?;
+
+        let mut msg = build_pq_prefix(&env, b"POLICY", nonce);
+        msg.extend_from_slice(&agent_id.to_be_bytes());
+        msg.extend_from_slice(&per_tx_limit.to_be_bytes());
+        msg.extend_from_slice(&window_limit.to_be_bytes());
+        msg.push_back(if active { 1u8 } else { 0u8 });
+
+        verify_pq_sig(&env, &cfg.pq_pubkey, &msg, &signature);
+
+        cfg.pq_nonce += 1;
+        agent.per_tx_limit = per_tx_limit;
+        agent.window_limit = window_limit;
+        agent.active = active;
+
+        save_config(&env, &cfg);
+        save_agent(&env, &agent);
+
+        env.events().publish(
+            (symbol_short!("pq_policy"), agent_id),
+            (per_tx_limit, window_limit, active, cfg.pq_nonce),
+        );
+        Ok(agent)
+    }
+
+    /// CAP-0087: Post-Quantum (FIPS 204 ML-DSA-65) treasury withdrawal / recovery.
+    /// Works even when the vault is globally frozen so the PQ owner can always recover funds.
+    pub fn pq_withdraw(
+        env: Env,
+        agent_id: u64,
+        to: Address,
+        amount: i128,
+        nonce: u64,
+        signature: BytesN<3309>,
+    ) -> Result<i128, VaultError> {
+        if amount <= 0 {
+            return Err(VaultError::InvalidAmount);
+        }
+        let mut cfg = load_config(&env)?;
+        if nonce != cfg.pq_nonce {
+            return Err(VaultError::InvalidNonce);
+        }
+        let mut agent = load_agent(&env, agent_id)?;
+        if amount > agent.balance {
+            return Err(VaultError::InsufficientAgentBalance);
+        }
+
+        let mut msg = build_pq_prefix(&env, b"WITHDRAW", nonce);
+        msg.extend_from_slice(&agent_id.to_be_bytes());
+        msg.append(&to.to_string().to_bytes());
+        msg.extend_from_slice(&amount.to_be_bytes());
+
+        verify_pq_sig(&env, &cfg.pq_pubkey, &msg, &signature);
+
+        let token_client = token::Client::new(&env, &cfg.token);
+        token_client.transfer(&env.current_contract_address(), &to, &amount);
+
+        cfg.pq_nonce += 1;
+        agent.balance -= amount;
+
+        save_config(&env, &cfg);
+        save_agent(&env, &agent);
+
+        env.events().publish(
+            (symbol_short!("pq_wdraw"), agent_id),
+            (to, amount, agent.balance, cfg.pq_nonce),
+        );
+        Ok(agent.balance)
+    }
+
+    /// Read-only helper to verify an arbitrary ML-DSA-65 signature against the vault's PQ key.
+    pub fn verify_pq_message(
+        env: Env,
+        message: Bytes,
+        signature: BytesN<3309>,
+    ) -> Result<bool, VaultError> {
+        let cfg = load_config(&env)?;
+        verify_pq_sig(&env, &cfg.pq_pubkey, &message, &signature);
+        Ok(true)
+    }
+
+    /// Returns the global vault configuration & accounting summary.
+    pub fn get_config(env: Env) -> Result<VaultConfig, VaultError> {
+        load_config(&env)
+    }
+
+    /// Returns an agent sub-account's policy and live balances.
+    pub fn get_agent(env: Env, agent_id: u64) -> Result<AgentPolicy, VaultError> {
+        load_agent(&env, agent_id)
+    }
+
+    /// Returns all registered agent mux IDs.
+    pub fn list_agent_ids(env: Env) -> Vec<u64> {
+        env.storage()
+            .instance()
+            .get(&DataKey::AgentIds)
+            .unwrap_or_else(|| Vec::new(&env))
+    }
+
+    /// Looks up a verified x402 payment receipt by its SHA-256 resource/invoice hash.
+    pub fn get_receipt(env: Env, resource_hash: BytesN<32>) -> Option<PaymentReceipt> {
+        env.storage()
+            .persistent()
+            .get(&DataKey::Receipt(resource_hash))
+    }
+
+    /// Returns up to the 25 most recent x402 payment receipts.
+    pub fn get_recent_receipts(env: Env) -> Vec<PaymentReceipt> {
+        env.storage()
+            .instance()
+            .get(&DataKey::RecentReceipts)
+            .unwrap_or_else(|| Vec::new(&env))
+    }
+}

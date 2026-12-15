@@ -1,0 +1,16 @@
+[package]
+name = "bellvault"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+description = "Post-Quantum (CAP-0087 ML-DSA-65) Muxed Agent Treasury (CAP-0084) & x402 Payment Guardrails on Stellar Protocol 30"
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+soroban-sdk = { workspace = true }
+
+[dev-dependencies]
+soroban-sdk = { workspace = true, features = ["testutils"] }
+fips204 = "0.5.1"

@@ -1,0 +1,17 @@
+{
+  "name": "bellvault-server",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "BellVault x402 Payment Gateway & Stellar Protocol 30 Testnet Orchestrator",
+  "scripts": {
+    "start": "node src/x402-server.mjs",
+    "verify:testnet": "node src/deploy-and-verify.mjs"
+  },
+  "dependencies": {
+    "@noble/post-quantum": "^0.8.0",
+    "@stellar/stellar-sdk": "^17.5.0",
+    "cors": "^2.8.5",
+    "express": "^4.21.2"
+  }
+}

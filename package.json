@@ -1,0 +1,16 @@
+{
+  "name": "bellvault",
+  "version": "1.0.0",
+  "private": true,
+  "description": "BellVault — Post-Quantum (CAP-0087 ML-DSA-65) Muxed Agent Treasury (CAP-0084) & x402 Payment Guardrails on Stellar Protocol 30",
+  "scripts": {
+    "build:contract": "stellar contract build",
+    "test:contract": "cargo test --lib -- --nocapture",
+    "deploy:testnet": "npm --prefix server run verify:testnet",
+    "verify:readonly": "node server/src/verify-readonly.mjs",
+    "agent:demo": "node server/src/agent-client.mjs",
+    "start:server": "npm --prefix server run start",
+    "dev:web": "npm --prefix web run dev",
+    "build:web": "npm --prefix web run build"
+  }
+}

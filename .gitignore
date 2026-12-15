@@ -1,0 +1,14 @@
+# Rust / Soroban
+/target/
+/test_snapshots/
+contracts/bellvault/test_snapshots/
+
+# Node / Web
+node_modules/
+web/dist/
+*.log
+
+# Local Testnet demo secrets (NEVER commit!)
+server/.testnet-keys.local.json
+.env
+.env.*
