@@ -136,10 +136,27 @@ async function run() {
   const unfreeze = await postJson('/api/demo/pq-freeze', { frozen: false, tamper: false });
   assert(unfreeze.data.ok && unfreeze.data.frozen === false, 'PQ Unfreeze failed');
   console.log(
-    `[PASS 8/8] Live Testnet PQ Freeze (#3 blocked) -> PQ Recovery Withdraw (5 XLM) -> PQ Unfreeze succeeded`
+    `[PASS 8/9] Live Testnet PQ Freeze (#3 blocked) -> PQ Recovery Withdraw (5 XLM) -> PQ Unfreeze succeeded`
   );
 
-  console.log('\nALL 8 LIVE STRESS & ADVERSARIAL CHECKS PASSED!');
+  // 9. Parallel simultaneous Testnet transactions from the SAME signer (verifies sequence mutex!)
+  const [parA, parB] = await Promise.all([
+    postJson('/api/demo/x402-flow', { agentId: 101, tier: 'standard' }),
+    postJson('/api/demo/x402-flow', { agentId: 101, tier: 'standard' }),
+  ]);
+  assert(
+    parA.status === 200 && parA.data.ok && parB.status === 200 && parB.data.ok,
+    `Parallel same-signer Testnet x402 calls collided: A=${parA.status} B=${parB.status}`
+  );
+  assert(
+    parA.data.step2Payment.txHash !== parB.data.step2Payment.txHash,
+    'Parallel calls produced duplicate tx hashes'
+  );
+  console.log(
+    `[PASS 9/9] Parallel same-signer Testnet x402 settlements serialized cleanly without tx_bad_seq`
+  );
+
+  console.log('\nALL 9 LIVE STRESS & ADVERSARIAL CHECKS PASSED!');
 }
 
 run().catch((err) => {

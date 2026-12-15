@@ -23,6 +23,7 @@ pub enum VaultError {
     InvoiceAlreadyPaid = 15,
     InvalidPolicyBounds = 16,
     Overflow = 17,
+    Reentrancy = 18,
 }
 
 #[contracttype]
@@ -76,4 +77,5 @@ pub enum DataKey {
     Agent(u64),
     Receipt(BytesN<32>),
     RecentReceipts,
+    Lock,
 }

@@ -22,6 +22,7 @@ import {
   signMlDsa65,
   simulateRead,
   toStroops,
+  withAccountLock,
 } from './stellar.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -517,62 +518,71 @@ app.post('/api/demo/pq-freeze', async (req, res) => {
     const ownerKp = Keypair.fromSecret(keys.ownerSecret);
     const pqSk = Uint8Array.from(Buffer.from(keys.pqSecretKeyHex, 'hex'));
 
-    const cfg = await simulateRead(
-      server,
-      ownerKp.publicKey(),
-      keys.contractId,
-      'get_config',
-      []
-    );
-    const nonce = Number(cfg.pq_nonce);
+    const outcome = await withAccountLock('pq-governance', async () => {
+      const cfg = await simulateRead(
+        server,
+        ownerKp.publicKey(),
+        keys.contractId,
+        'get_config',
+        []
+      );
+      const nonce = Number(cfg.pq_nonce);
 
-    const msg = buildFreezeMessage(keys.contractId, nonce, frozen);
-    const sig = new Uint8Array(signMlDsa65(pqSk, msg));
-    if (tamper) {
-      sig[42] ^= 0xff;
-    }
+      const msg = buildFreezeMessage(keys.contractId, nonce, frozen);
+      const sig = new Uint8Array(signMlDsa65(pqSk, msg));
+      if (tamper) {
+        sig[42] ^= 0xff;
+      }
 
-    try {
-      const txRes = await invokeContract(server, ownerKp, keys.contractId, 'pq_set_freeze', [
-        nativeToScVal(frozen, { type: 'bool' }),
-        nativeToScVal(BigInt(nonce), { type: 'u64' }),
-        nativeToScVal(Buffer.from(sig), { type: 'bytes' }),
-      ]);
+      try {
+        const txRes = await invokeContract(server, ownerKp, keys.contractId, 'pq_set_freeze', [
+          nativeToScVal(frozen, { type: 'bool' }),
+          nativeToScVal(BigInt(nonce), { type: 'u64' }),
+          nativeToScVal(Buffer.from(sig), { type: 'bytes' }),
+        ]);
 
-      pushLog({
-        kind: 'pq',
-        title: `CAP-0087 ML-DSA-65 ${frozen ? 'EMERGENCY FREEZE' : 'VAULT UNFROZEN'}`,
-        txHash: txRes.txHash,
-        explorerUrl: txRes.explorerUrl,
-        detail: `Verified 3,309-byte FIPS 204 signature on-chain (nonce ${nonce})`,
-      });
+        pushLog({
+          kind: 'pq',
+          title: `CAP-0087 ML-DSA-65 ${frozen ? 'EMERGENCY FREEZE' : 'VAULT UNFROZEN'}`,
+          txHash: txRes.txHash,
+          explorerUrl: txRes.explorerUrl,
+          detail: `Verified 3,309-byte FIPS 204 signature on-chain (nonce ${nonce})`,
+        });
 
-      return res.json({
-        ok: true,
-        frozen,
-        nonce,
-        tamper,
-        signatureBytes: sig.length,
-        signaturePrefixHex: Buffer.from(sig.slice(0, 20)).toString('hex'),
-        tx: serializeBigInts(txRes),
-      });
-    } catch (err) {
-      pushLog({
-        kind: 'blocked',
-        title: tamper
-          ? 'Tampered ML-DSA-65 signature rejected on-chain'
-          : 'PQ Freeze call failed',
-        detail: err.message,
-      });
-      return res.status(tamper ? 200 : 400).json({
-        ok: false,
-        rejectedByHost: true,
-        tamper,
-        nonce,
-        signatureBytes: sig.length,
-        error: err.message,
-      });
-    }
+        return {
+          status: 200,
+          body: {
+            ok: true,
+            frozen,
+            nonce,
+            tamper,
+            signatureBytes: sig.length,
+            signaturePrefixHex: Buffer.from(sig.slice(0, 20)).toString('hex'),
+            tx: serializeBigInts(txRes),
+          },
+        };
+      } catch (err) {
+        pushLog({
+          kind: 'blocked',
+          title: tamper
+            ? 'Tampered ML-DSA-65 signature rejected on-chain'
+            : 'PQ Freeze call failed',
+          detail: err.message,
+        });
+        return {
+          status: tamper ? 200 : 400,
+          body: {
+            ok: false,
+            rejectedByHost: true,
+            tamper,
+            nonce,
+            signatureBytes: sig.length,
+            error: err.message,
+          },
+        };
+      }
+    });
+    return res.status(outcome.status).json(outcome.body);
   } catch (err) {
     res.status(500).json({ error: err.message });
   }
@@ -587,66 +597,77 @@ app.post('/api/demo/pq-policy', async (req, res) => {
     if (!keys) return res.status(400).json({ error: 'Local testnet keys missing.' });
 
     const agentId = Number(req.body?.agentId || 101);
-    const perTxLimitXlm = Number(req.body?.perTxLimitXlm || 5);
-    const windowLimitXlm = Number(req.body?.windowLimitXlm || 20);
+    const perTxLimitXlm = Number(req.body?.perTxLimitXlm ?? 5);
+    const windowLimitXlm = Number(req.body?.windowLimitXlm ?? 20);
     const active = req.body?.active !== undefined ? Boolean(req.body.active) : true;
+    if (
+      !Number.isFinite(perTxLimitXlm) ||
+      !Number.isFinite(windowLimitXlm) ||
+      perTxLimitXlm <= 0 ||
+      windowLimitXlm <= 0
+    ) {
+      return res.status(400).json({ error: 'Limits must be positive numbers.' });
+    }
 
     const ownerKp = Keypair.fromSecret(keys.ownerSecret);
     const pqSk = Uint8Array.from(Buffer.from(keys.pqSecretKeyHex, 'hex'));
 
-    const cfg = await simulateRead(
-      server,
-      ownerKp.publicKey(),
-      keys.contractId,
-      'get_config',
-      []
-    );
-    const nonce = Number(cfg.pq_nonce);
-    const perTxStroops = toStroops(perTxLimitXlm);
-    const windowStroops = toStroops(windowLimitXlm);
+    const result = await withAccountLock('pq-governance', async () => {
+      const cfg = await simulateRead(
+        server,
+        ownerKp.publicKey(),
+        keys.contractId,
+        'get_config',
+        []
+      );
+      const nonce = Number(cfg.pq_nonce);
+      const perTxStroops = toStroops(perTxLimitXlm);
+      const windowStroops = toStroops(windowLimitXlm);
 
-    const msg = buildPolicyMessage(
-      keys.contractId,
-      nonce,
-      agentId,
-      perTxStroops,
-      windowStroops,
-      active
-    );
-    const sig = signMlDsa65(pqSk, msg);
+      const msg = buildPolicyMessage(
+        keys.contractId,
+        nonce,
+        agentId,
+        perTxStroops,
+        windowStroops,
+        active
+      );
+      const sig = signMlDsa65(pqSk, msg);
 
-    const txRes = await invokeContract(
-      server,
-      ownerKp,
-      keys.contractId,
-      'pq_update_policy',
-      [
-        nativeToScVal(BigInt(agentId), { type: 'u64' }),
-        nativeToScVal(perTxStroops, { type: 'i128' }),
-        nativeToScVal(windowStroops, { type: 'i128' }),
-        nativeToScVal(active, { type: 'bool' }),
-        nativeToScVal(BigInt(nonce), { type: 'u64' }),
-        nativeToScVal(Buffer.from(sig), { type: 'bytes' }),
-      ]
-    );
+      const txRes = await invokeContract(
+        server,
+        ownerKp,
+        keys.contractId,
+        'pq_update_policy',
+        [
+          nativeToScVal(BigInt(agentId), { type: 'u64' }),
+          nativeToScVal(perTxStroops, { type: 'i128' }),
+          nativeToScVal(windowStroops, { type: 'i128' }),
+          nativeToScVal(active, { type: 'bool' }),
+          nativeToScVal(BigInt(nonce), { type: 'u64' }),
+          nativeToScVal(Buffer.from(sig), { type: 'bytes' }),
+        ]
+      );
 
-    pushLog({
-      kind: 'pq',
-      title: `ML-DSA-65 Policy Update -> Agent #${agentId}`,
-      txHash: txRes.txHash,
-      explorerUrl: txRes.explorerUrl,
-      detail: `Per-tx ${perTxLimitXlm} XLM / Window ${windowLimitXlm} XLM / ${active ? 'Active' : 'Paused'}`,
+      pushLog({
+        kind: 'pq',
+        title: `ML-DSA-65 Policy Update -> Agent #${agentId}`,
+        txHash: txRes.txHash,
+        explorerUrl: txRes.explorerUrl,
+        detail: `Per-tx ${perTxLimitXlm} XLM / Window ${windowLimitXlm} XLM / ${active ? 'Active' : 'Paused'}`,
+      });
+
+      return {
+        ok: true,
+        agentId,
+        nonce,
+        perTxLimitXlm,
+        windowLimitXlm,
+        active,
+        tx: serializeBigInts(txRes),
+      };
     });
-
-    res.json({
-      ok: true,
-      agentId,
-      nonce,
-      perTxLimitXlm,
-      windowLimitXlm,
-      active,
-      tx: serializeBigInts(txRes),
-    });
+    res.json(result);
   } catch (err) {
     res.status(400).json({ error: err.message });
   }
@@ -669,50 +690,53 @@ app.post('/api/demo/pq-withdraw', async (req, res) => {
     const ownerKp = Keypair.fromSecret(keys.ownerSecret);
     const pqSk = Uint8Array.from(Buffer.from(keys.pqSecretKeyHex, 'hex'));
 
-    const cfg = await simulateRead(
-      server,
-      ownerKp.publicKey(),
-      keys.contractId,
-      'get_config',
-      []
-    );
-    const nonce = Number(cfg.pq_nonce);
-    const amountStroops = toStroops(amountXlm);
-    const toAddress = ownerKp.publicKey();
+    const result = await withAccountLock('pq-governance', async () => {
+      const cfg = await simulateRead(
+        server,
+        ownerKp.publicKey(),
+        keys.contractId,
+        'get_config',
+        []
+      );
+      const nonce = Number(cfg.pq_nonce);
+      const amountStroops = toStroops(amountXlm);
+      const toAddress = ownerKp.publicKey();
 
-    const msg = buildWithdrawMessage(
-      keys.contractId,
-      nonce,
-      agentId,
-      toAddress,
-      amountStroops
-    );
-    const sig = signMlDsa65(pqSk, msg);
+      const msg = buildWithdrawMessage(
+        keys.contractId,
+        nonce,
+        agentId,
+        toAddress,
+        amountStroops
+      );
+      const sig = signMlDsa65(pqSk, msg);
 
-    const txRes = await invokeContract(server, ownerKp, keys.contractId, 'pq_withdraw', [
-      nativeToScVal(BigInt(agentId), { type: 'u64' }),
-      Address.fromString(toAddress).toScVal(),
-      nativeToScVal(amountStroops, { type: 'i128' }),
-      nativeToScVal(BigInt(nonce), { type: 'u64' }),
-      nativeToScVal(Buffer.from(sig), { type: 'bytes' }),
-    ]);
+      const txRes = await invokeContract(server, ownerKp, keys.contractId, 'pq_withdraw', [
+        nativeToScVal(BigInt(agentId), { type: 'u64' }),
+        Address.fromString(toAddress).toScVal(),
+        nativeToScVal(amountStroops, { type: 'i128' }),
+        nativeToScVal(BigInt(nonce), { type: 'u64' }),
+        nativeToScVal(Buffer.from(sig), { type: 'bytes' }),
+      ]);
 
-    pushLog({
-      kind: 'pq',
-      title: `ML-DSA-65 Recovery Withdraw: ${amountXlm} XLM from Agent #${agentId}`,
-      txHash: txRes.txHash,
-      explorerUrl: txRes.explorerUrl,
-      detail: `Recovered to owner treasury (nonce ${nonce})`,
+      pushLog({
+        kind: 'pq',
+        title: `ML-DSA-65 Recovery Withdraw: ${amountXlm} XLM from Agent #${agentId}`,
+        txHash: txRes.txHash,
+        explorerUrl: txRes.explorerUrl,
+        detail: `Recovered to owner treasury (nonce ${nonce})`,
+      });
+
+      return {
+        ok: true,
+        agentId,
+        amountXlm,
+        remainingBalanceXlm: fromStroops(txRes.retval),
+        nonce,
+        tx: serializeBigInts(txRes),
+      };
     });
-
-    res.json({
-      ok: true,
-      agentId,
-      amountXlm,
-      remainingBalanceXlm: fromStroops(txRes.retval),
-      nonce,
-      tx: serializeBigInts(txRes),
-    });
+    res.json(result);
   } catch (err) {
     res.status(400).json({ error: err.message });
   }

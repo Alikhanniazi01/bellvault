@@ -15,7 +15,7 @@ npm --prefix server install
 npm run verify:readonly
 ```
 
-Read `deployed.json` at the repo root for the deployed Testnet `contractId` (`CBGEUVGNC2HNKNVBQHYPFOGU7TBUZTKK6INF5BOH3MY25B6SSCQBCYAC`), `W...` muxed addresses, ML-DSA-65 public key, and clickable `stellar.expert` transaction hashes.
+Read `deployed.json` at the repo root for the deployed Testnet `contractId` (`CC66POYXIJFGBDFENFSK35EXHNSNAVVPI7MG4NT2ITSM43OODSUSAVV5`), `W...` muxed addresses, ML-DSA-65 public key, and clickable `stellar.expert` transaction hashes.
 
 ## Build & Test the Soroban Contract Locally
 

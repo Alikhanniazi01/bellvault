@@ -6,8 +6,8 @@ mod types;
 mod test;
 
 use soroban_sdk::{
-    contract, contractimpl, symbol_short, token, Address, Bytes, BytesN, Env, MuxedAddress, Symbol,
-    Vec,
+    contract, contractevent, contractimpl, token, Address, Bytes, BytesN, Env, MuxedAddress,
+    String, Symbol, Vec,
 };
 pub use types::{AgentPolicy, DataKey, PaymentReceipt, VaultConfig, VaultError, PQ_CONTEXT};
 
@@ -17,8 +17,93 @@ const INSTANCE_BUMP_AMOUNT: u32 = 518_400; // ~30 days
 const PERSISTENT_LIFETIME_THRESHOLD: u32 = 17_280;
 const PERSISTENT_BUMP_AMOUNT: u32 = 518_400;
 
+#[contractevent]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct VaultInitEvent {
+    pub token: Address,
+}
+
+#[contractevent]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct AgentRegisteredEvent {
+    #[topic]
+    pub agent_id: u64,
+    pub label: Symbol,
+    pub per_tx_limit: i128,
+    pub window_limit: i128,
+}
+
+#[contractevent]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct MuxedDepositEvent {
+    #[topic]
+    pub agent_id: u64,
+    pub from: Address,
+    pub mux_strkey: String,
+    pub amount: i128,
+    pub new_balance: i128,
+}
+
+#[contractevent]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct X402PaymentEvent {
+    #[topic]
+    pub agent_id: u64,
+    pub recipient: Address,
+    pub amount: i128,
+    pub resource_hash: BytesN<32>,
+    pub ledger: u32,
+}
+
+#[contractevent]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct PqFreezeEvent {
+    pub frozen: bool,
+    pub pq_nonce: u64,
+}
+
+#[contractevent]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct PqPolicyEvent {
+    #[topic]
+    pub agent_id: u64,
+    pub per_tx_limit: i128,
+    pub window_limit: i128,
+    pub active: bool,
+    pub pq_nonce: u64,
+}
+
+#[contractevent]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct PqWithdrawEvent {
+    #[topic]
+    pub agent_id: u64,
+    pub to: Address,
+    pub amount: i128,
+    pub remaining_balance: i128,
+    pub pq_nonce: u64,
+}
+
+#[contractevent]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct PqRotateKeyEvent {
+    pub pq_nonce: u64,
+}
+
 #[contract]
 pub struct BellVault;
+
+fn acquire_lock(env: &Env) -> Result<(), VaultError> {
+    if env.storage().temporary().has(&DataKey::Lock) {
+        return Err(VaultError::Reentrancy);
+    }
+    env.storage().temporary().set(&DataKey::Lock, &true);
+    Ok(())
+}
+
+fn release_lock(env: &Env) {
+    env.storage().temporary().remove(&DataKey::Lock);
+}
 
 fn bump_instance(env: &Env) {
     env.storage()
@@ -115,7 +200,7 @@ impl BellVault {
             .instance()
             .set(&DataKey::RecentReceipts, &Vec::<PaymentReceipt>::new(&env));
 
-        env.events().publish((symbol_short!("init"),), (token,));
+        VaultInitEvent { token }.publish(&env);
         Ok(())
     }
 
@@ -172,10 +257,13 @@ impl BellVault {
         env.storage().instance().set(&DataKey::AgentIds, &ids);
         bump_instance(&env);
 
-        env.events().publish(
-            (symbol_short!("agent_reg"), agent_id),
-            (label, per_tx_limit, window_limit),
-        );
+        AgentRegisteredEvent {
+            agent_id,
+            label,
+            per_tx_limit,
+            window_limit,
+        }
+        .publish(&env);
         Ok(policy)
     }
 
@@ -189,42 +277,48 @@ impl BellVault {
         vault_subaccount: MuxedAddress,
         amount: i128,
     ) -> Result<i128, VaultError> {
-        if amount <= 0 {
-            return Err(VaultError::InvalidAmount);
-        }
-        from.require_auth();
+        acquire_lock(&env)?;
+        let res = (|| -> Result<i128, VaultError> {
+            if amount <= 0 {
+                return Err(VaultError::InvalidAmount);
+            }
+            from.require_auth();
 
-        let mut cfg = load_config(&env)?;
+            let mut cfg = load_config(&env)?;
 
-        // Verify CAP-0084 muxed contract address targets THIS vault contract
-        if vault_subaccount.address() != env.current_contract_address() {
-            return Err(VaultError::InvalidMuxedTarget);
-        }
-        let agent_id = vault_subaccount.id().ok_or(VaultError::MissingMuxId)?;
-        let mut agent = load_agent(&env, agent_id)?;
+            if vault_subaccount.address() != env.current_contract_address() {
+                return Err(VaultError::InvalidMuxedTarget);
+            }
+            let agent_id = vault_subaccount.id().ok_or(VaultError::MissingMuxId)?;
+            let mut agent = load_agent(&env, agent_id)?;
 
-        let new_balance = agent.balance.checked_add(amount).ok_or(VaultError::Overflow)?;
-        let new_total_deposited = cfg
-            .total_deposited
-            .checked_add(amount)
-            .ok_or(VaultError::Overflow)?;
+            let new_balance = agent.balance.checked_add(amount).ok_or(VaultError::Overflow)?;
+            let new_total_deposited = cfg
+                .total_deposited
+                .checked_add(amount)
+                .ok_or(VaultError::Overflow)?;
 
-        // Effects before interaction
-        agent.balance = new_balance;
-        cfg.total_deposited = new_total_deposited;
-        save_agent(&env, &agent);
-        save_config(&env, &cfg);
+            // Effects before interaction
+            agent.balance = new_balance;
+            cfg.total_deposited = new_total_deposited;
+            save_agent(&env, &agent);
+            save_config(&env, &cfg);
 
-        // Pull SEP-41 tokens from depositor into this vault contract
-        let token_client = token::Client::new(&env, &cfg.token);
-        token_client.transfer(&from, &env.current_contract_address(), &amount);
+            let token_client = token::Client::new(&env, &cfg.token);
+            token_client.transfer(&from, &env.current_contract_address(), &amount);
 
-        let mux_strkey = vault_subaccount.to_strkey();
-        env.events().publish(
-            (symbol_short!("dep_mux"), agent_id),
-            (from, mux_strkey, amount, new_balance),
-        );
-        Ok(new_balance)
+            MuxedDepositEvent {
+                agent_id,
+                from,
+                mux_strkey: vault_subaccount.to_strkey(),
+                amount,
+                new_balance,
+            }
+            .publish(&env);
+            Ok(new_balance)
+        })();
+        release_lock(&env);
+        res
     }
 
     /// Executes an x402 micropayment from an AI agent's isolated muxed sub-account.
@@ -238,117 +332,124 @@ impl BellVault {
         amount: i128,
         resource_hash: BytesN<32>,
     ) -> Result<PaymentReceipt, VaultError> {
-        if amount <= 0 {
-            return Err(VaultError::InvalidAmount);
-        }
+        acquire_lock(&env)?;
+        let res = (|| -> Result<PaymentReceipt, VaultError> {
+            if amount <= 0 {
+                return Err(VaultError::InvalidAmount);
+            }
 
-        let mut cfg = load_config(&env)?;
-        if cfg.frozen {
-            return Err(VaultError::VaultFrozen);
-        }
+            let mut cfg = load_config(&env)?;
+            if cfg.frozen {
+                return Err(VaultError::VaultFrozen);
+            }
 
-        let mut agent = load_agent(&env, agent_id)?;
-        agent.operator.require_auth();
+            let mut agent = load_agent(&env, agent_id)?;
+            agent.operator.require_auth();
 
-        if !agent.active {
-            return Err(VaultError::AgentPaused);
-        }
-        if agent.restrict_recipient && recipient != agent.allowed_recipient {
-            return Err(VaultError::RecipientNotAllowed);
-        }
-        if amount > agent.per_tx_limit {
-            return Err(VaultError::ExceedsPerTxLimit);
-        }
-        if amount > agent.balance {
-            return Err(VaultError::InsufficientAgentBalance);
-        }
+            if !agent.active {
+                return Err(VaultError::AgentPaused);
+            }
+            if agent.restrict_recipient && recipient != agent.allowed_recipient {
+                return Err(VaultError::RecipientNotAllowed);
+            }
+            if amount > agent.per_tx_limit {
+                return Err(VaultError::ExceedsPerTxLimit);
+            }
+            if amount > agent.balance {
+                return Err(VaultError::InsufficientAgentBalance);
+            }
 
-        let receipt_key = DataKey::Receipt(resource_hash.clone());
-        if env.storage().persistent().has(&receipt_key) {
-            return Err(VaultError::InvoiceAlreadyPaid);
-        }
+            let receipt_key = DataKey::Receipt(resource_hash.clone());
+            if env.storage().persistent().has(&receipt_key) {
+                return Err(VaultError::InvoiceAlreadyPaid);
+            }
 
-        // Rolling ledger window check
-        let current_ledger = env.ledger().sequence();
-        if current_ledger >= agent.window_start_ledger.saturating_add(agent.window_ledgers) {
-            agent.window_start_ledger = current_ledger;
-            agent.window_spent = 0;
-        }
-        let next_window_spent = agent
-            .window_spent
-            .checked_add(amount)
-            .ok_or(VaultError::Overflow)?;
-        if next_window_spent > agent.window_limit {
-            return Err(VaultError::ExceedsWindowLimit);
-        }
+            let current_ledger = env.ledger().sequence();
+            if current_ledger >= agent.window_start_ledger.saturating_add(agent.window_ledgers) {
+                agent.window_start_ledger = current_ledger;
+                agent.window_spent = 0;
+            }
+            let next_window_spent = agent
+                .window_spent
+                .checked_add(amount)
+                .ok_or(VaultError::Overflow)?;
+            if next_window_spent > agent.window_limit {
+                return Err(VaultError::ExceedsWindowLimit);
+            }
 
-        let next_balance = agent
-            .balance
-            .checked_sub(amount)
-            .ok_or(VaultError::InsufficientAgentBalance)?;
-        let next_agent_spent = agent
-            .total_spent
-            .checked_add(amount)
-            .ok_or(VaultError::Overflow)?;
-        let next_cfg_spent = cfg
-            .total_spent
-            .checked_add(amount)
-            .ok_or(VaultError::Overflow)?;
-        let next_payment_count = cfg
-            .payment_count
-            .checked_add(1)
-            .ok_or(VaultError::Overflow)?;
+            let next_balance = agent
+                .balance
+                .checked_sub(amount)
+                .ok_or(VaultError::InsufficientAgentBalance)?;
+            let next_agent_spent = agent
+                .total_spent
+                .checked_add(amount)
+                .ok_or(VaultError::Overflow)?;
+            let next_cfg_spent = cfg
+                .total_spent
+                .checked_add(amount)
+                .ok_or(VaultError::Overflow)?;
+            let next_payment_count = cfg
+                .payment_count
+                .checked_add(1)
+                .ok_or(VaultError::Overflow)?;
 
-        // Effects before external token transfer
-        agent.balance = next_balance;
-        agent.window_spent = next_window_spent;
-        agent.total_spent = next_agent_spent;
-        agent.tx_count = agent.tx_count.saturating_add(1);
+            // Effects before external token transfer
+            agent.balance = next_balance;
+            agent.window_spent = next_window_spent;
+            agent.total_spent = next_agent_spent;
+            agent.tx_count = agent.tx_count.saturating_add(1);
 
-        cfg.total_spent = next_cfg_spent;
-        cfg.payment_count = next_payment_count;
+            cfg.total_spent = next_cfg_spent;
+            cfg.payment_count = next_payment_count;
 
-        let receipt = PaymentReceipt {
-            payment_id: next_payment_count,
-            agent_id,
-            recipient: recipient.clone(),
-            amount,
-            resource_hash: resource_hash.clone(),
-            ledger: current_ledger,
-        };
+            let receipt = PaymentReceipt {
+                payment_id: next_payment_count,
+                agent_id,
+                recipient: recipient.clone(),
+                amount,
+                resource_hash: resource_hash.clone(),
+                ledger: current_ledger,
+            };
 
-        save_agent(&env, &agent);
-        save_config(&env, &cfg);
-        env.storage().persistent().set(&receipt_key, &receipt);
-        env.storage().persistent().extend_ttl(
-            &receipt_key,
-            PERSISTENT_LIFETIME_THRESHOLD,
-            PERSISTENT_BUMP_AMOUNT,
-        );
+            save_agent(&env, &agent);
+            save_config(&env, &cfg);
+            env.storage().persistent().set(&receipt_key, &receipt);
+            env.storage().persistent().extend_ttl(
+                &receipt_key,
+                PERSISTENT_LIFETIME_THRESHOLD,
+                PERSISTENT_BUMP_AMOUNT,
+            );
 
-        let mut recent: Vec<PaymentReceipt> = env
-            .storage()
-            .instance()
-            .get(&DataKey::RecentReceipts)
-            .unwrap_or_else(|| Vec::new(&env));
-        recent.push_back(receipt.clone());
-        if recent.len() > MAX_RECENT_RECEIPTS {
-            recent.pop_front();
-        }
-        env.storage()
-            .instance()
-            .set(&DataKey::RecentReceipts, &recent);
+            let mut recent: Vec<PaymentReceipt> = env
+                .storage()
+                .instance()
+                .get(&DataKey::RecentReceipts)
+                .unwrap_or_else(|| Vec::new(&env));
+            recent.push_back(receipt.clone());
+            if recent.len() > MAX_RECENT_RECEIPTS {
+                recent.pop_front();
+            }
+            env.storage()
+                .instance()
+                .set(&DataKey::RecentReceipts, &recent);
 
-        // Settle payment via SEP-41 token transfer
-        let token_client = token::Client::new(&env, &cfg.token);
-        token_client.transfer(&env.current_contract_address(), &recipient, &amount);
+            let token_client = token::Client::new(&env, &cfg.token);
+            token_client.transfer(&env.current_contract_address(), &recipient, &amount);
 
-        env.events().publish(
-            (symbol_short!("x402_pay"), agent_id),
-            (recipient, amount, resource_hash, current_ledger),
-        );
+            X402PaymentEvent {
+                agent_id,
+                recipient,
+                amount,
+                resource_hash,
+                ledger: current_ledger,
+            }
+            .publish(&env);
 
-        Ok(receipt)
+            Ok(receipt)
+        })();
+        release_lock(&env);
+        res
     }
 
     /// CAP-0087: Post-Quantum (FIPS 204 ML-DSA-65) emergency kill-switch / unfreeze.
@@ -374,8 +475,11 @@ impl BellVault {
         cfg.frozen = frozen;
         save_config(&env, &cfg);
 
-        env.events()
-            .publish((symbol_short!("pq_freeze"),), (frozen, cfg.pq_nonce));
+        PqFreezeEvent {
+            frozen,
+            pq_nonce: cfg.pq_nonce,
+        }
+        .publish(&env);
         Ok(frozen)
     }
 
@@ -417,10 +521,14 @@ impl BellVault {
         save_config(&env, &cfg);
         save_agent(&env, &agent);
 
-        env.events().publish(
-            (symbol_short!("pq_policy"), agent_id),
-            (per_tx_limit, window_limit, active, cfg.pq_nonce),
-        );
+        PqPolicyEvent {
+            agent_id,
+            per_tx_limit,
+            window_limit,
+            active,
+            pq_nonce: cfg.pq_nonce,
+        }
+        .publish(&env);
         Ok(agent)
     }
 
@@ -434,44 +542,53 @@ impl BellVault {
         nonce: u64,
         signature: BytesN<3309>,
     ) -> Result<i128, VaultError> {
-        if amount <= 0 {
-            return Err(VaultError::InvalidAmount);
-        }
-        let mut cfg = load_config(&env)?;
-        if nonce != cfg.pq_nonce {
-            return Err(VaultError::InvalidNonce);
-        }
-        let mut agent = load_agent(&env, agent_id)?;
-        if amount > agent.balance {
-            return Err(VaultError::InsufficientAgentBalance);
-        }
+        acquire_lock(&env)?;
+        let res = (|| -> Result<i128, VaultError> {
+            if amount <= 0 {
+                return Err(VaultError::InvalidAmount);
+            }
+            let mut cfg = load_config(&env)?;
+            if nonce != cfg.pq_nonce {
+                return Err(VaultError::InvalidNonce);
+            }
+            let mut agent = load_agent(&env, agent_id)?;
+            if amount > agent.balance {
+                return Err(VaultError::InsufficientAgentBalance);
+            }
 
-        let mut msg = build_pq_prefix(&env, b"WITHDRAW", nonce);
-        msg.extend_from_slice(&agent_id.to_be_bytes());
-        msg.append(&to.to_string().to_bytes());
-        msg.extend_from_slice(&amount.to_be_bytes());
+            let mut msg = build_pq_prefix(&env, b"WITHDRAW", nonce);
+            msg.extend_from_slice(&agent_id.to_be_bytes());
+            msg.append(&to.to_string().to_bytes());
+            msg.extend_from_slice(&amount.to_be_bytes());
 
-        verify_pq_sig(&env, &cfg.pq_pubkey, &msg, &signature);
+            verify_pq_sig(&env, &cfg.pq_pubkey, &msg, &signature);
 
-        let next_balance = agent
-            .balance
-            .checked_sub(amount)
-            .ok_or(VaultError::InsufficientAgentBalance)?;
-        cfg.pq_nonce = cfg.pq_nonce.checked_add(1).ok_or(VaultError::Overflow)?;
-        agent.balance = next_balance;
+            let next_balance = agent
+                .balance
+                .checked_sub(amount)
+                .ok_or(VaultError::InsufficientAgentBalance)?;
+            cfg.pq_nonce = cfg.pq_nonce.checked_add(1).ok_or(VaultError::Overflow)?;
+            agent.balance = next_balance;
 
-        // Effects before interaction
-        save_config(&env, &cfg);
-        save_agent(&env, &agent);
+            // Effects before interaction
+            save_config(&env, &cfg);
+            save_agent(&env, &agent);
 
-        let token_client = token::Client::new(&env, &cfg.token);
-        token_client.transfer(&env.current_contract_address(), &to, &amount);
+            let token_client = token::Client::new(&env, &cfg.token);
+            token_client.transfer(&env.current_contract_address(), &to, &amount);
 
-        env.events().publish(
-            (symbol_short!("pq_wdraw"), agent_id),
-            (to, amount, next_balance, cfg.pq_nonce),
-        );
-        Ok(next_balance)
+            PqWithdrawEvent {
+                agent_id,
+                to,
+                amount,
+                remaining_balance: next_balance,
+                pq_nonce: cfg.pq_nonce,
+            }
+            .publish(&env);
+            Ok(next_balance)
+        })();
+        release_lock(&env);
+        res
     }
 
     /// CAP-0087: Rotates the vault's ML-DSA-65 governance public key, authorized by the current PQ key.
@@ -495,7 +612,10 @@ impl BellVault {
         cfg.pq_pubkey = new_pq_pubkey;
         save_config(&env, &cfg);
 
-        env.events().publish((symbol_short!("pq_rot"),), (cfg.pq_nonce,));
+        PqRotateKeyEvent {
+            pq_nonce: cfg.pq_nonce,
+        }
+        .publish(&env);
         Ok(cfg.pq_nonce)
     }
 

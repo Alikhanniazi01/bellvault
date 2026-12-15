@@ -39,7 +39,26 @@ export const ERROR_CODES = {
   15: 'InvoiceAlreadyPaid — x402 invoice hash already settled on-chain',
   16: 'InvalidPolicyBounds — Per-tx limit cannot exceed rolling window limit',
   17: 'Overflow — Arithmetic bounds exceeded',
+  18: 'Reentrancy — Concurrent reentrant contract call blocked',
 };
+
+const signerQueues = new Map();
+
+/**
+ * Serializes Stellar Testnet submissions per source account so rapid parallel
+ * requests never collide on account sequence numbers (tx_bad_seq) or PQ nonces.
+ */
+export function withAccountLock(accountKey, taskFn) {
+  const prev = signerQueues.get(accountKey) || Promise.resolve();
+  const next = prev.then(taskFn, taskFn);
+  const cleanup = next.catch(() => {}).finally(() => {
+    if (signerQueues.get(accountKey) === cleanup) {
+      signerQueues.delete(accountKey);
+    }
+  });
+  signerQueues.set(accountKey, cleanup);
+  return next;
+}
 
 export function createRpcServer() {
   return new rpc.Server(TESTNET_RPC_URL);
@@ -201,55 +220,57 @@ export async function invokeContract(
   args = [],
   { extraSigners = [] } = {}
 ) {
-  const account = await server.getAccount(signerKeypair.publicKey());
-  const contract = new Contract(contractId);
-  const tx = new TransactionBuilder(account, {
-    fee: '1000000',
-    networkPassphrase: NETWORK_PASSPHRASE,
-  })
-    .addOperation(contract.call(method, ...args))
-    .setTimeout(60)
-    .build();
+  return withAccountLock(signerKeypair.publicKey(), async () => {
+    const account = await server.getAccount(signerKeypair.publicKey());
+    const contract = new Contract(contractId);
+    const tx = new TransactionBuilder(account, {
+      fee: '1000000',
+      networkPassphrase: NETWORK_PASSPHRASE,
+    })
+      .addOperation(contract.call(method, ...args))
+      .setTimeout(60)
+      .build();
 
-  const sim = await server.simulateTransaction(tx);
-  if (rpc.Api.isSimulationError(sim)) {
-    const parsed = parseContractError(sim.error);
-    const err = new Error(parsed.name);
-    err.contractError = parsed;
-    throw err;
-  }
+    const sim = await server.simulateTransaction(tx);
+    if (rpc.Api.isSimulationError(sim)) {
+      const parsed = parseContractError(sim.error);
+      const err = new Error(parsed.name);
+      err.contractError = parsed;
+      throw err;
+    }
 
-  const prepared = rpc.assembleTransaction(tx, sim).build();
-  prepared.sign(signerKeypair, ...extraSigners);
+    const prepared = rpc.assembleTransaction(tx, sim).build();
+    prepared.sign(signerKeypair, ...extraSigners);
 
-  const sendRes = await server.sendTransaction(prepared);
-  if (sendRes.status === 'ERROR') {
-    throw new Error(
-      `sendTransaction ERROR: ${JSON.stringify(sendRes.errorResult || sendRes)}`
-    );
-  }
+    const sendRes = await server.sendTransaction(prepared);
+    if (sendRes.status === 'ERROR') {
+      throw new Error(
+        `sendTransaction ERROR: ${JSON.stringify(sendRes.errorResult || sendRes)}`
+      );
+    }
 
-  const txHash = sendRes.hash;
-  for (let i = 0; i < 30; i++) {
-    await new Promise((r) => setTimeout(r, 1500));
-    const getRes = await server.getTransaction(txHash);
-    if (getRes.status === rpc.Api.GetTransactionStatus.SUCCESS) {
-      let retval = null;
-      if (getRes.returnValue) {
-        retval = scValToNative(getRes.returnValue);
+    const txHash = sendRes.hash;
+    for (let i = 0; i < 30; i++) {
+      await new Promise((r) => setTimeout(r, 1500));
+      const getRes = await server.getTransaction(txHash);
+      if (getRes.status === rpc.Api.GetTransactionStatus.SUCCESS) {
+        let retval = null;
+        if (getRes.returnValue) {
+          retval = scValToNative(getRes.returnValue);
+        }
+        return {
+          txHash,
+          ledger: getRes.ledger,
+          retval,
+          explorerUrl: `https://stellar.expert/explorer/testnet/tx/${txHash}`,
+        };
       }
-      return {
-        txHash,
-        ledger: getRes.ledger,
-        retval,
-        explorerUrl: `https://stellar.expert/explorer/testnet/tx/${txHash}`,
-      };
+      if (getRes.status === rpc.Api.GetTransactionStatus.FAILED) {
+        throw new Error(`Transaction ${txHash} FAILED on-chain`);
+      }
     }
-    if (getRes.status === rpc.Api.GetTransactionStatus.FAILED) {
-      throw new Error(`Transaction ${txHash} FAILED on-chain`);
-    }
-  }
-  throw new Error(`Timed out waiting for transaction ${txHash}`);
+    throw new Error(`Timed out waiting for transaction ${txHash}`);
+  });
 }
 
 export function toStroops(xlm) {
