@@ -21,6 +21,8 @@ pub enum VaultError {
     InvalidNonce = 13,
     AgentAlreadyExists = 14,
     InvoiceAlreadyPaid = 15,
+    InvalidPolicyBounds = 16,
+    Overflow = 17,
 }
 
 #[contracttype]

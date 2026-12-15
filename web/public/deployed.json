@@ -1,0 +1,192 @@
+{
+  "project": "BellVault",
+  "network": "Stellar Testnet (Protocol 30 \"Bell\")",
+  "rpcUrl": "https://soroban-testnet.stellar.org",
+  "deployedAt": "2026-12-15T18:41:22.100Z",
+  "contractId": "CBGEUVGNC2HNKNVBQHYPFOGU7TBUZTKK6INF5BOH3MY25B6SSCQBCYAC",
+  "contractExplorerUrl": "https://stellar.expert/explorer/testnet/contract/CBGEUVGNC2HNKNVBQHYPFOGU7TBUZTKK6INF5BOH3MY25B6SSCQBCYAC",
+  "tokenSacId": "CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC",
+  "ownerPublicKey": "GDDVALZLXWLDQKQSWKROLJTGXXUCOTBYLP4RDKVL5RTVIIIUGBMJWMHX",
+  "merchantPublicKey": "GCG3PKCUHTXNOVBSGIFUUJIXSOWHTVYFQVGDEJZBWVHWZ3ZSM5LJDL7Z",
+  "attackerPublicKey": "GARVFKA7TVF5RQG22GQI4WAIEB74S3ZGZ7WBXSP7NJHGLVX25E2EXZU4",
+  "pqAlgorithm": "NIST FIPS 204 ML-DSA-65 (CAP-0087)",
+  "pqContext": "BELLVAULT_P30_MLDSA65_V1",
+  "pqPublicKeyBytes": 1952,
+  "pqPublicKeyHex": "47f968037aed794c8d703381869f49756f1233e9ce013bd311d7415cbb0f908d386b3c031d68130d15e1e673c4f527dbab96b8f8c6a880e58ec6e7af630a8ca477dcf316e3d18fd607822b4966d608f175b907fb023715cc454bff2350717eb8dee5bc2552b4b1325115c085dce7c45a9c2afe7cb9398797ad55087fcfaacf9bcd0e2059055ed85d890085e1ac9f2d677329bdbc8a6f9ce52b81d06119f7f10f19169d054c87033a1c44e09af40674ea2f659798da986e519382c739d8eac241bee123704462228136511c63db3d70f0c3aa877171603907dededda7107463d9484caa57983f26eec9e38322a3a19b55cc53179b2177537705420f6f2bb6b4edf4d74e02bf14a3bd85fde2fdbbcee2e5f8eaaee446228b6e91a72541a29f96c2de5285131232a05e1abe7ee4c2f43e7db11fdd0e5104a5d67c471aa33c0f1ce8b0ad41be9520644dc401a2061038dcd0afc2c7d5cc67870414e4031c1397caa087ffa2fb166f237ce1888301b4475c71255afe3fc08f568ef474019c84529e008aab35283c329170579fc7c959557dd607f385564100a423a06c55eb42ae11262b444aa5c5ebc6f978739426d018efda99b1e0cf744cb31bc5639890975dc96739a55ade6e44684952ed610516f31330c6d05f86d5d6a89b1bed7920a0b79ab8d7ec477463204a558950bdcb8c246b7abddf5d4c264e3abb94f07741952e202dec4bcd84b4de2f38775c0b6e77624a5a883686688dd96b7fe22970512e15c2bd1a6f3ba1b97e0e65582b3fa2aaf10cdcb557ab83e90e93138182d6977514c7a4f2738ce743e4a4a7424b7ac6a42e0a02f692f8237a840c2150deb7f756091dfefb93aaa4140b106c2e3ba956947bfc9c8b892cfe3116e92954d93f781df2f96e69bebfa3379a3e9fbce75769068036564404db5bf121997392fdb41a9663c1a75a6645aa59dd8a448b445c994110cf6ac5595f2b2006879acdfe9b82e12742a29231b45c3a3104da02ef4f62670bbed71b7622c37c981488520ac1387472acc94ec6dd48524376b11237c723e842e047e7845f8bbaa92eb0c89619fcdc6300f0fed6d21007162884544e337ef7cfbdca750df8ead05328e9aa6c107a6a77a4ce4cf603388530df8673d051e025959f23906452534d8159b7bf6a26a14fc36a077426c5afc6a4f4a0a20a1aec893c4f376968055f20d23978fb0d70cdeb2b41cabea177999b4e7b883752dacc269f81b863f26682281b42f89bb08c24c1ccef1256f9a4253cd9f0bd73037dfe5924aef49f81359e5536158a88145166311ff9c43df69617a9d43dcd726c239ddfbaf16aa85dbd3da7a8350c15bd500131f3b4f2e1e2c56905730e25789a5a9ba2bf00221cb1e4db874b45bfe9d2d8297ab6d2ac494e3ba37bc80d0849552e54cc4a74514dff039c6754465066d177dfd366b282b5272e8efdb8ceefcd751712b5dbae005933499bf69d0cc67f74036f619112c24ffbabb79ba8591e9f37b98169953a43fe4a1aca94b80a36a034c4cac8a2258594ce5738e648f921df9973694062220e0274594a2edc8f73a4a36b5ce5729a64ff9f36e064d2abd4badbe7beb3dcc839b288e37360726bfbdfca2392cd56fdb70c8f2d3a383084d775451ae1ddfd0fcf6e311929bdd77255f8c7d136239a3d4d1776d0a530ca6e48e57865ef4c06401d516738f943eafbf11968df456b2ed59200ff983c9ce412a6db648209cb4934579dc9bcf93d5eb6131f449736a9d5233a7011e07ee4a76e57aac443c53d5574eb16236bc98c32f8b2732d694eed9b02e9b5f979267417c0add9bb5d774df9b5ecc40deaa38f7e8463f40d6abf329e6f38e449ceff6fea7caeb0249585240d51e5352c74c6e6fc47fbffcf8dbd75dbd36f35ff575c27bf2463c980fdb371843a08c976643571f733fe1a69e441662324976b7f6c14e1dfdcd6f6bac3bbf53456dfe4b41d102b2170d55950c0571af99ac3b38013d8b494ac43d93b18fa2de314d5e5fef05f42c942c87d054df32c1c7249f54e0a379b4a82d86e3703dc24cc3f4475211f3277457c4576e59d8eeedd63f62c7cfc4004a6c027ace289b21ec0785474405e69e14423b9e272ad2a57ef43032472ced920e4bbabaf2ad806c98cb3d2a108064326cdeb5f7430017c10fe5f95b9e93bf52c8cf9750e3de4ccb5bd803c1c7ac873ca2edd4ed7f3c323bf71290dd6b6c1af7467aab35f3f3061bd2ca0188f67bbb0ba92642c01efee80bd709bd901983e96382274e88ad8251c1b7dd4dea6ffe567885a0cf82d0d2de6cd6ac7a6929826dcc8235b063d32c7dc0c203681397d1210a9f42b4665bc2b2154b8b66583b43570035d08f3bef21955cc836208aeff21c27060a372e0892b68c570e2da67fdb79360bdd1fe668007862c71c2f4a5233adb10a8ddd971d6ea836d2fd667865ae7f810dc4110d5d381a6244686dc602f62f05fb4a86249cd5b6a90e51d7a1187063ee1e212a81560bdbf75bb4b24e58d75859d5d3804cc52798bc887f6bb8d1ca154133b75738a5387f5273d314ea6525e32a8cbe4fd44eeeb2787e9f72713ad7d81a5744b9fa5391f3aba4c3e9eb03eedfa2e8cc2fb0378ff67e08a7dffbff292612b7ca3f1b5bad26443e3a2b5a218131c91dc865d25b83fd2c1e196881b2022bb94863b5f5112203f25f528ebbd8bb1119d289ae499ec293b09e4ca951abb415e71de046f8e40ae871763825afe426c04d91e9530171cf4055170f448",
+  "agents": [
+    {
+      "id": 101,
+      "label": "RESEARCH",
+      "muxedAddress": "WBGEUVGNC2HNKNVBQHYPFOGU7TBUZTKK6INF5BOH3MY25B6SSCQBCAAAAAAAAAAAMUIJK",
+      "operatorPublicKey": "GBBWRYDMAPAFOMVHCDCCTWIN2AY6RJAHJELVKHKEEL7LX3W2A6RRYA7V",
+      "perTxLimitXlm": 5,
+      "windowLimitXlm": 20,
+      "windowLedgers": 17280,
+      "restrictRecipient": true,
+      "allowedRecipient": "GCG3PKCUHTXNOVBSGIFUUJIXSOWHTVYFQVGDEJZBWVHWZ3ZSM5LJDL7Z"
+    },
+    {
+      "id": 102,
+      "label": "DATA_API",
+      "muxedAddress": "WBGEUVGNC2HNKNVBQHYPFOGU7TBUZTKK6INF5BOH3MY25B6SSCQBCAAAAAAAAAAAMZZ2K",
+      "operatorPublicKey": "GDP3WDVCIKRYC6NKCN4CG363TZCLIZ7MF6P7LZVAW2HUV5WVSFG6E47D",
+      "perTxLimitXlm": 3,
+      "windowLimitXlm": 12,
+      "windowLedgers": 17280,
+      "restrictRecipient": true,
+      "allowedRecipient": "GCG3PKCUHTXNOVBSGIFUUJIXSOWHTVYFQVGDEJZBWVHWZ3ZSM5LJDL7Z"
+    },
+    {
+      "id": 103,
+      "label": "COMPUTE",
+      "muxedAddress": "WBGEUVGNC2HNKNVBQHYPFOGU7TBUZTKK6INF5BOH3MY25B6SSCQBCAAAAAAAAAAAM5JLK",
+      "operatorPublicKey": "GDHKMK3HAKGY362HITNVBOMAOXAORNURPPFFWF2KBJTAKEUJVDNCE7G4",
+      "perTxLimitXlm": 10,
+      "windowLimitXlm": 40,
+      "windowLedgers": 17280,
+      "restrictRecipient": false,
+      "allowedRecipient": "GCG3PKCUHTXNOVBSGIFUUJIXSOWHTVYFQVGDEJZBWVHWZ3ZSM5LJDL7Z"
+    }
+  ],
+  "verifiedGuardrailTest": {
+    "code": 8,
+    "name": "ExceedsPerTxLimit — Blocked by on-chain per-transaction spend cap",
+    "raw": "HostError: Error(Contract, #8)"
+  },
+  "transactions": [
+    {
+      "step": "init",
+      "description": "Initialize BellVault + FIPS 204 ML-DSA-65 Key",
+      "txHash": "65b3fe7f8f77a223faca022c90836bde5eba6e7710f5ee099cf82a84a3795bc5",
+      "ledger": 6267262,
+      "retval": null,
+      "explorerUrl": "https://stellar.expert/explorer/testnet/tx/65b3fe7f8f77a223faca022c90836bde5eba6e7710f5ee099cf82a84a3795bc5"
+    },
+    {
+      "step": "register_agent_101",
+      "description": "Register Agent #101 (RESEARCH)",
+      "txHash": "9de33ec0b304faea01e57f88af9b3e8fb3e62df920319ce7b4507ce0b1742444",
+      "ledger": 6267263,
+      "retval": {
+        "active": true,
+        "agent_id": "101",
+        "allowed_recipient": "GCG3PKCUHTXNOVBSGIFUUJIXSOWHTVYFQVGDEJZBWVHWZ3ZSM5LJDL7Z",
+        "balance": "0",
+        "label": "RESEARCH",
+        "operator": "GBBWRYDMAPAFOMVHCDCCTWIN2AY6RJAHJELVKHKEEL7LX3W2A6RRYA7V",
+        "per_tx_limit": "50000000",
+        "restrict_recipient": true,
+        "total_spent": "0",
+        "tx_count": "0",
+        "window_ledgers": 17280,
+        "window_limit": "200000000",
+        "window_spent": "0",
+        "window_start_ledger": 6267263
+      },
+      "explorerUrl": "https://stellar.expert/explorer/testnet/tx/9de33ec0b304faea01e57f88af9b3e8fb3e62df920319ce7b4507ce0b1742444"
+    },
+    {
+      "step": "deposit_muxed_101",
+      "description": "CAP-0084 Muxed Deposit (50 XLM -> WBGEUVGNC2HN...)",
+      "txHash": "bdaf929595d0182976817fb5d099838b027f2cf8bfbb4bc629ce52269ae06737",
+      "ledger": 6267264,
+      "retval": "500000000",
+      "explorerUrl": "https://stellar.expert/explorer/testnet/tx/bdaf929595d0182976817fb5d099838b027f2cf8bfbb4bc629ce52269ae06737"
+    },
+    {
+      "step": "register_agent_102",
+      "description": "Register Agent #102 (DATA_API)",
+      "txHash": "0bac56645696249beaea93d0a966bda9a6893745d5ff0f32739c7ce007f15d6b",
+      "ledger": 6267265,
+      "retval": {
+        "active": true,
+        "agent_id": "102",
+        "allowed_recipient": "GCG3PKCUHTXNOVBSGIFUUJIXSOWHTVYFQVGDEJZBWVHWZ3ZSM5LJDL7Z",
+        "balance": "0",
+        "label": "DATA_API",
+        "operator": "GDP3WDVCIKRYC6NKCN4CG363TZCLIZ7MF6P7LZVAW2HUV5WVSFG6E47D",
+        "per_tx_limit": "30000000",
+        "restrict_recipient": true,
+        "total_spent": "0",
+        "tx_count": "0",
+        "window_ledgers": 17280,
+        "window_limit": "120000000",
+        "window_spent": "0",
+        "window_start_ledger": 6267265
+      },
+      "explorerUrl": "https://stellar.expert/explorer/testnet/tx/0bac56645696249beaea93d0a966bda9a6893745d5ff0f32739c7ce007f15d6b"
+    },
+    {
+      "step": "deposit_muxed_102",
+      "description": "CAP-0084 Muxed Deposit (35 XLM -> WBGEUVGNC2HN...)",
+      "txHash": "8b138522cf7304aedc66cf563d4a354a4c2f6a959112dab31cfbc21aded5405e",
+      "ledger": 6267266,
+      "retval": "350000000",
+      "explorerUrl": "https://stellar.expert/explorer/testnet/tx/8b138522cf7304aedc66cf563d4a354a4c2f6a959112dab31cfbc21aded5405e"
+    },
+    {
+      "step": "register_agent_103",
+      "description": "Register Agent #103 (COMPUTE)",
+      "txHash": "b79d51cd78dea123124d661e8844d67bce5207a41d308f938870389b517a3ab6",
+      "ledger": 6267267,
+      "retval": {
+        "active": true,
+        "agent_id": "103",
+        "allowed_recipient": "GCG3PKCUHTXNOVBSGIFUUJIXSOWHTVYFQVGDEJZBWVHWZ3ZSM5LJDL7Z",
+        "balance": "0",
+        "label": "COMPUTE",
+        "operator": "GDHKMK3HAKGY362HITNVBOMAOXAORNURPPFFWF2KBJTAKEUJVDNCE7G4",
+        "per_tx_limit": "100000000",
+        "restrict_recipient": false,
+        "total_spent": "0",
+        "tx_count": "0",
+        "window_ledgers": 17280,
+        "window_limit": "400000000",
+        "window_spent": "0",
+        "window_start_ledger": 6267267
+      },
+      "explorerUrl": "https://stellar.expert/explorer/testnet/tx/b79d51cd78dea123124d661e8844d67bce5207a41d308f938870389b517a3ab6"
+    },
+    {
+      "step": "deposit_muxed_103",
+      "description": "CAP-0084 Muxed Deposit (60 XLM -> WBGEUVGNC2HN...)",
+      "txHash": "efecdb9f44e76220309fccafb083361b44792afee163aa3e2876f08d3b477a1f",
+      "ledger": 6267268,
+      "retval": "600000000",
+      "explorerUrl": "https://stellar.expert/explorer/testnet/tx/efecdb9f44e76220309fccafb083361b44792afee163aa3e2876f08d3b477a1f"
+    },
+    {
+      "step": "x402_agent_pay",
+      "description": "x402 Micropayment (1.5 XLM from Agent #101 -> Merchant Gateway)",
+      "invoiceId": "x402://bellvault/market-intel/genesis-1797360066444",
+      "resourceHashHex": "6ac58e65e25b2a3a5e8b0de66468b17fa3783acbea1dda64b1f30367df32807e",
+      "txHash": "8943e22a56b4da17b6c461eb673b5b29c6305a690dda791f1271830616e53714",
+      "ledger": 6267269,
+      "retval": {
+        "agent_id": "101",
+        "amount": "15000000",
+        "ledger": 6267269,
+        "payment_id": "1",
+        "recipient": "GCG3PKCUHTXNOVBSGIFUUJIXSOWHTVYFQVGDEJZBWVHWZ3ZSM5LJDL7Z",
+        "resource_hash": "6ac58e65e25b2a3a5e8b0de66468b17fa3783acbea1dda64b1f30367df32807e"
+      },
+      "explorerUrl": "https://stellar.expert/explorer/testnet/tx/8943e22a56b4da17b6c461eb673b5b29c6305a690dda791f1271830616e53714"
+    },
+    {
+      "step": "pq_freeze_on",
+      "description": "CAP-0087 ML-DSA-65 Post-Quantum Emergency Freeze (3,309-byte FIPS 204 sig verified on-chain)",
+      "txHash": "75bd1480be4855c35fe7ba3e0bb9f3d3a2bbc96292e4ab021aa862a970ad5090",
+      "ledger": 6267270,
+      "retval": true,
+      "explorerUrl": "https://stellar.expert/explorer/testnet/tx/75bd1480be4855c35fe7ba3e0bb9f3d3a2bbc96292e4ab021aa862a970ad5090"
+    },
+    {
+      "step": "pq_freeze_off",
+      "description": "CAP-0087 ML-DSA-65 Post-Quantum Vault Unfreeze (nonce=1)",
+      "txHash": "9f9b63911137c2df5825de80ba30a53063a503356e2e6bfa26c876d15351b017",
+      "ledger": 6267271,
+      "retval": false,
+      "explorerUrl": "https://stellar.expert/explorer/testnet/tx/9f9b63911137c2df5825de80ba30a53063a503356e2e6bfa26c876d15351b017"
+    }
+  ]
+}

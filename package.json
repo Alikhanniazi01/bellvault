@@ -8,6 +8,7 @@
     "test:contract": "cargo test --lib -- --nocapture",
     "deploy:testnet": "npm --prefix server run verify:testnet",
     "verify:readonly": "node server/src/verify-readonly.mjs",
+    "stress:test": "node server/src/stress-test.mjs",
     "agent:demo": "node server/src/agent-client.mjs",
     "start:server": "npm --prefix server run start",
     "dev:web": "npm --prefix web run dev",

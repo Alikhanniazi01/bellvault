@@ -37,6 +37,8 @@ export const ERROR_CODES = {
   13: 'InvalidNonce — Replay protection rejected stale PQ nonce',
   14: 'AgentAlreadyExists',
   15: 'InvoiceAlreadyPaid — x402 invoice hash already settled on-chain',
+  16: 'InvalidPolicyBounds — Per-tx limit cannot exceed rolling window limit',
+  17: 'Overflow — Arithmetic bounds exceeded',
 };
 
 export function createRpcServer() {

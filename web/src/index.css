@@ -1,18 +1,23 @@
 @import "tailwindcss";
 
 :root {
-  --canvas: #f5f7fa;
-  --surface: #ffffff;
-  --surface-subtle: #edf1f7;
-  --border: #d8e0ec;
-  --ink: #0e1726;
-  --ink-muted: #4b5a73;
-  --cobalt: #1e40af;
-  --cobalt-soft: #e8eefc;
-  --emerald: #047857;
-  --emerald-soft: #e6f6f0;
-  --crimson: #b91c1c;
-  --crimson-soft: #fdecec;
+  --bg-void: #070b14;
+  --bg-panel: #0e1525;
+  --bg-inset: #131c30;
+  --bg-hover: #18233c;
+  --border-hair: #22314f;
+  --border-bright: #324873;
+  --ink: #f1f5f9;
+  --ink-muted: #94a3b8;
+  --ink-dim: #64748b;
+  --cyan: #38bdf8;
+  --cyan-soft: rgba(56, 189, 248, 0.12);
+  --mint: #10b981;
+  --mint-soft: rgba(16, 185, 129, 0.14);
+  --amber: #f59e0b;
+  --amber-soft: rgba(245, 158, 11, 0.14);
+  --crimson: #f43f5e;
+  --crimson-soft: rgba(244, 63, 94, 0.14);
 }
 
 * {
@@ -21,7 +26,12 @@
 
 body {
   margin: 0;
-  background-color: var(--canvas);
+  background-color: var(--bg-void);
+  background-image:
+    radial-gradient(ellipse 80% 45% at 50% -15%, rgba(56, 189, 248, 0.11), transparent),
+    linear-gradient(to right, rgba(34, 49, 79, 0.16) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(34, 49, 79, 0.16) 1px, transparent 1px);
+  background-size: 100% 100%, 44px 44px, 44px 44px;
   color: var(--ink);
   font-family: "IBM Plex Sans", -apple-system, BlinkMacSystemFont, sans-serif;
   -webkit-font-smoothing: antialiased;
@@ -42,14 +52,22 @@ h3,
   font-variant-numeric: tabular-nums;
 }
 
-.panel {
-  background: var(--surface);
-  border: 1px solid var(--border);
-  border-radius: 10px;
+.vault-panel {
+  background: rgba(14, 21, 37, 0.92);
+  border: 1px solid var(--border-hair);
+  border-radius: 12px;
+  box-shadow: 0 12px 32px -16px rgba(0, 0, 0, 0.7);
+}
+
+.vault-inset {
+  background: var(--bg-inset);
+  border: 1px solid var(--border-hair);
+  border-radius: 8px;
 }
 
 button:focus-visible,
-a:focus-visible {
-  outline: 2px solid var(--cobalt);
+a:focus-visible,
+input:focus-visible {
+  outline: 2px solid var(--cyan);
   outline-offset: 2px;
 }

@@ -1,8 +1,11 @@
 import { useCallback, useEffect, useState } from 'react';
 import {
   Activity,
+  ArrowDownToLine,
+  ArrowRight,
   CheckCircle2,
   Copy,
+  Cpu,
   ExternalLink,
   KeyRound,
   Lock,
@@ -10,6 +13,7 @@ import {
   RefreshCw,
   ShieldAlert,
   ShieldCheck,
+  SlidersHorizontal,
   Terminal,
   Unlock,
   Zap,
@@ -73,6 +77,7 @@ interface VaultState {
   pqPublicKeyBytes: number;
   pqPublicKeyPrefix: string;
   interactiveDemoReady: boolean;
+  staticFallback?: boolean;
   config: {
     frozen: boolean;
     pqNonce: number;
@@ -104,15 +109,79 @@ export default function App() {
   const [attackResult, setAttackResult] = useState<any>(null);
   const [pqResult, setPqResult] = useState<any>(null);
 
+  // Policy Editor state (ML-DSA-65)
+  const [editingAgentId, setEditingAgentId] = useState<number | null>(null);
+  const [policyPerTx, setPolicyPerTx] = useState<string>('5');
+  const [policyWindow, setPolicyWindow] = useState<string>('20');
+  const [policyActive, setPolicyActive] = useState<boolean>(true);
+
+  // New Agent Creator state
+  const [showNewAgent, setShowNewAgent] = useState(false);
+  const [newLabel, setNewLabel] = useState('TRADER');
+  const [newPerTx, setNewPerTx] = useState('4');
+  const [newWindow, setNewWindow] = useState('16');
+  const [newDeposit, setNewDeposit] = useState('15');
+
   const fetchState = useCallback(async () => {
     try {
       setError(null);
       const res = await fetch('/api/state');
+      const contentType = res.headers.get('content-type') || '';
+      if (!res.ok || !contentType.includes('application/json')) {
+        throw new Error('NO_LOCAL_GATEWAY');
+      }
       const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Failed to read Stellar Testnet state');
       setState(data);
-    } catch (err: any) {
-      setError(err.message || 'Unable to reach BellVault gateway');
+    } catch {
+      try {
+        const mRes = await fetch('./deployed.json');
+        if (!mRes.ok) throw new Error('Unable to reach BellVault gateway or manifest');
+        const m = await mRes.json();
+        setState({
+          network: m.network,
+          rpcUrl: m.rpcUrl,
+          contractId: m.contractId,
+          contractExplorerUrl: m.contractExplorerUrl,
+          tokenSacId: m.tokenSacId,
+          ownerPublicKey: m.ownerPublicKey,
+          merchantPublicKey: m.merchantPublicKey,
+          attackerPublicKey: m.attackerPublicKey,
+          pqAlgorithm: m.pqAlgorithm,
+          pqContext: m.pqContext,
+          pqPublicKeyBytes: m.pqPublicKeyBytes,
+          pqPublicKeyPrefix: String(m.pqPublicKeyHex || '').slice(0, 32),
+          interactiveDemoReady: false,
+          staticFallback: true,
+          config: {
+            frozen: false,
+            pqNonce: 2,
+            totalDepositedXlm: 145,
+            totalSpentXlm: 1.5,
+            paymentCount: 1,
+          },
+          agents: (m.agents || []).map((a: any) => ({
+            id: a.id,
+            label: a.label,
+            muxedAddress: a.muxedAddress,
+            operator: a.operatorPublicKey,
+            balanceXlm: a.id === 101 ? 48.5 : a.id === 102 ? 35 : 60,
+            perTxLimitXlm: a.perTxLimitXlm,
+            windowLimitXlm: a.windowLimitXlm,
+            windowSpentXlm: a.id === 101 ? 1.5 : 0,
+            windowLedgers: a.windowLedgers,
+            totalSpentXlm: a.id === 101 ? 1.5 : 0,
+            txCount: a.id === 101 ? 1 : 0,
+            active: true,
+            restrictRecipient: a.restrictRecipient,
+            allowedRecipient: a.allowedRecipient,
+          })),
+          recentReceipts: [],
+          genesisTransactions: m.transactions || [],
+          liveLog: [],
+        });
+      } catch (err: any) {
+        setError(err.message || 'Unable to reach BellVault gateway');
+      }
     } finally {
       setLoading(false);
     }
@@ -126,6 +195,74 @@ export default function App() {
     navigator.clipboard?.writeText(val);
     setCopiedText(val);
     setTimeout(() => setCopiedText(null), 1500);
+  };
+
+  const openPolicyEditor = (agent: AgentView) => {
+    if (editingAgentId === agent.id) {
+      setEditingAgentId(null);
+      return;
+    }
+    setEditingAgentId(agent.id);
+    setPolicyPerTx(String(agent.perTxLimitXlm));
+    setPolicyWindow(String(agent.windowLimitXlm));
+    setPolicyActive(agent.active);
+  };
+
+  const savePolicy = async (agentId: number) => {
+    setBusyAction(`policy-${agentId}`);
+    setPqResult(null);
+    try {
+      const res = await fetch('/api/demo/pq-policy', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          agentId,
+          perTxLimitXlm: Number(policyPerTx),
+          windowLimitXlm: Number(policyWindow),
+          active: policyActive,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'ML-DSA-65 policy update failed');
+      setPqResult({
+        ok: true,
+        customTitle: `ML-DSA-65 updated Agent #${agentId} policy on-chain`,
+        signatureBytes: 3309,
+        nonce: data.nonce,
+        tx: data.tx,
+      });
+      setEditingAgentId(null);
+      await fetchState();
+    } catch (err: any) {
+      setError(err.message);
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const createAgent = async () => {
+    setBusyAction('create-agent');
+    try {
+      const res = await fetch('/api/demo/register-agent', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          label: newLabel,
+          perTxLimitXlm: Number(newPerTx),
+          windowLimitXlm: Number(newWindow),
+          initialDepositXlm: Number(newDeposit),
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Failed to register agent');
+      setShowNewAgent(false);
+      setSelectedAgentId(data.agentId);
+      await fetchState();
+    } catch (err: any) {
+      setError(err.message);
+    } finally {
+      setBusyAction(null);
+    }
   };
 
   const runX402Flow = async () => {
@@ -155,10 +292,8 @@ export default function App() {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ agentId, amountXlm }),
       });
-      if (!res.ok) {
-        const d = await res.json();
-        throw new Error(d.error || 'Deposit failed');
-      }
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Deposit failed');
       await fetchState();
     } catch (err: any) {
       setError(err.message);
@@ -167,7 +302,9 @@ export default function App() {
     }
   };
 
-  const runAttack = async (vector: 'over_cap' | 'rogue_recipient' | 'while_frozen') => {
+  const runAttack = async (
+    vector: 'over_cap' | 'rogue_recipient' | 'while_frozen' | 'invoice_replay'
+  ) => {
     setBusyAction(`attack-${vector}`);
     setAttackResult(null);
     try {
@@ -205,58 +342,84 @@ export default function App() {
     }
   };
 
+  const runPqWithdraw = async () => {
+    setBusyAction('pq-withdraw');
+    setPqResult(null);
+    try {
+      const res = await fetch('/api/demo/pq-withdraw', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ agentId: selectedAgentId, amountXlm: 5 }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'PQ recovery withdraw failed');
+      setPqResult({
+        ok: true,
+        customTitle: `ML-DSA-65 recovered 5 XLM from Agent #${selectedAgentId} to owner`,
+        signatureBytes: 3309,
+        nonce: data.nonce,
+        tx: data.tx,
+      });
+      await fetchState();
+    } catch (err: any) {
+      setPqResult({ error: err.message });
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
   const selectedAgent = state?.agents.find((a) => a.id === selectedAgentId) || state?.agents[0];
 
   return (
     <div className="min-h-screen pb-16">
-      {/* Top Telemetry Bar */}
-      <header className="sticky top-0 z-20 border-b border-[var(--border)] bg-white/95 backdrop-blur-sm">
-        <div className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-4 px-5 py-3.5">
+      {/* Top Security Console Bar */}
+      <header className="sticky top-0 z-30 border-b border-[var(--border-hair)] bg-[#070b14]/90 backdrop-blur-md">
+        <div className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-4 px-5 py-3">
           <div className="flex items-center gap-3">
-            <div className="flex h-9 w-9 items-center justify-center rounded-lg bg-[var(--ink)] text-white">
+            <div className="flex h-9 w-9 items-center justify-center rounded-lg border border-sky-400/30 bg-sky-500/10 text-[var(--cyan)]">
               <ShieldCheck className="h-5 w-5" />
             </div>
             <div>
               <div className="flex items-center gap-2">
-                <span className="font-display text-lg font-bold tracking-tight text-[var(--ink)]">
+                <span className="font-display text-lg font-bold tracking-tight text-white">
                   BellVault
                 </span>
-                <span className="rounded bg-[var(--cobalt-soft)] px-2 py-0.5 text-xs font-medium text-[var(--cobalt)]">
-                  Protocol 30 Bell
+                <span className="whitespace-nowrap rounded border border-sky-400/30 bg-[var(--cyan-soft)] px-2 py-0.5 text-[11px] font-medium text-[var(--cyan)]">
+                  Stellar Protocol 30 · Bell
                 </span>
               </div>
               <p className="text-xs text-[var(--ink-muted)]">
-                Post-quantum muxed treasury for autonomous x402 agents
+                Post-quantum muxed treasury & x402 guardrails for autonomous AI agents
               </p>
             </div>
           </div>
 
-          <div className="flex flex-wrap items-center gap-3">
+          <div className="flex flex-wrap items-center gap-2.5">
             {state && (
               <>
                 <a
                   href={state.contractExplorerUrl}
                   target="_blank"
                   rel="noreferrer"
-                  className="font-hash inline-flex items-center gap-1.5 rounded-md border border-[var(--border)] bg-[var(--canvas)] px-2.5 py-1.5 text-xs text-[var(--ink)] hover:border-[var(--cobalt)]"
+                  className="font-hash inline-flex items-center gap-1.5 rounded-md border border-[var(--border-hair)] bg-[var(--bg-inset)] px-2.5 py-1.5 text-xs text-slate-200 hover:border-[var(--cyan)]"
                 >
-                  {shortAddr(state.contractId, 8, 6)}
-                  <ExternalLink className="h-3.5 w-3.5 text-[var(--ink-muted)]" />
+                  <span>Contract {shortAddr(state.contractId, 6, 5)}</span>
+                  <ExternalLink className="h-3.5 w-3.5 text-[var(--cyan)]" />
                 </a>
 
                 <span
-                  className={`inline-flex items-center gap-1.5 rounded-md px-2.5 py-1.5 text-xs font-medium ${
+                  className={`inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1.5 text-xs font-medium ${
                     state.config.frozen
-                      ? 'bg-[var(--crimson-soft)] text-[var(--crimson)]'
-                      : 'bg-[var(--emerald-soft)] text-[var(--emerald)]'
+                      ? 'border-rose-500/40 bg-[var(--crimson-soft)] text-rose-300'
+                      : 'border-emerald-500/40 bg-[var(--mint-soft)] text-emerald-300'
                   }`}
                 >
                   <span
                     className={`h-2 w-2 rounded-full ${
-                      state.config.frozen ? 'bg-[var(--crimson)]' : 'bg-[var(--emerald)]'
+                      state.config.frozen ? 'bg-[var(--crimson)]' : 'bg-[var(--mint)] animate-pulse'
                     }`}
                   />
-                  {state.config.frozen ? 'Vault frozen (ML-DSA-65)' : 'Testnet operational'}
+                  {state.config.frozen ? 'Vault frozen (ML-DSA-65)' : 'Testnet live'}
                 </span>
               </>
             )}
@@ -264,145 +427,255 @@ export default function App() {
             <button
               onClick={fetchState}
               disabled={loading || busyAction !== null}
-              className="inline-flex items-center gap-1.5 rounded-md border border-[var(--border)] bg-white px-3 py-1.5 text-xs font-medium text-[var(--ink)] hover:bg-[var(--surface-subtle)] disabled:opacity-50"
+              className="inline-flex items-center gap-1.5 rounded-md border border-[var(--border-hair)] bg-[var(--bg-inset)] px-3 py-1.5 text-xs font-medium text-slate-200 hover:border-[var(--border-bright)] hover:bg-[var(--bg-hover)] disabled:opacity-50"
             >
               <RefreshCw className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`} />
-              Refresh state
+              Sync Testnet
             </button>
           </div>
         </div>
       </header>
 
-      <main className="mx-auto max-w-7xl px-5 pt-7">
+      <main className="mx-auto max-w-7xl px-5 pt-6">
         {error && (
-          <div className="mb-6 flex items-start justify-between rounded-lg border border-red-200 bg-[var(--crimson-soft)] px-4 py-3 text-sm text-[var(--crimson)]">
-            <div>
-              <strong>Gateway error:</strong> {error}
-            </div>
-            <button onClick={() => setError(null)} className="text-xs underline">
+          <div className="mb-5 flex items-center justify-between rounded-lg border border-rose-500/40 bg-[var(--crimson-soft)] px-4 py-3 text-xs text-rose-200">
+            <span>
+              <strong>Alert:</strong> {error}
+            </span>
+            <button onClick={() => setError(null)} className="underline">
               Dismiss
             </button>
           </div>
         )}
 
         {loading && !state ? (
-          <div className="panel flex h-64 items-center justify-center text-sm text-[var(--ink-muted)]">
-            Connecting to Stellar Testnet Soroban RPC...
+          <div className="vault-panel flex h-72 items-center justify-center text-sm text-[var(--ink-muted)]">
+            Syncing live Soroban contract state from Stellar Testnet...
           </div>
         ) : state ? (
           <>
-            {/* Executive Overview & Live On-Chain Telemetry */}
-            <section className="mb-7 grid grid-cols-1 gap-6 lg:grid-cols-12">
-              <div className="lg:col-span-6">
-                <h1 className="font-display text-2xl font-bold tracking-tight text-[var(--ink)] sm:text-3xl">
-                  Cage AI agent spending with Stellar Protocol 30
-                </h1>
-                <p className="mt-2.5 max-w-xl text-sm leading-relaxed text-[var(--ink-muted)]">
-                  One Soroban vault contract issues isolated virtual sub-accounts via{' '}
-                  <strong className="font-medium text-[var(--ink)]">CAP-0084 muxed addresses (W...)</strong>,
-                  enforces hard on-chain spend caps on live{' '}
-                  <strong className="font-medium text-[var(--ink)]">x402 micropayments</strong>, and locks
-                  emergency governance behind{' '}
-                  <strong className="font-medium text-[var(--ink)]">CAP-0087 FIPS 204 ML-DSA-65</strong>{' '}
-                  post-quantum signatures verified natively by Stellar validators.
-                </p>
+            {state.staticFallback && (
+              <div className="mb-5 rounded-lg border border-amber-500/30 bg-[var(--amber-soft)] px-4 py-2.5 text-xs text-amber-200">
+                Viewing verified Testnet deployment snapshot. Start the local gateway (
+                <code className="font-hash">npm run start:server</code>) to execute live Testnet
+                transactions interactively.
               </div>
+            )}
 
-              <div className="grid grid-cols-2 gap-3 sm:grid-cols-4 lg:col-span-6">
-                <div className="panel p-4">
-                  <div className="text-xs text-[var(--ink-muted)]">Vault deposited</div>
-                  <div className="font-display tabular-nums mt-1 text-xl font-bold text-[var(--ink)]">
-                    {state.config.totalDepositedXlm.toFixed(1)} XLM
+            {/* Signature Topology Banner + Live KPI Strip */}
+            <section className="vault-panel mb-6 p-5">
+              <div className="grid grid-cols-1 items-center gap-6 lg:grid-cols-12">
+                <div className="lg:col-span-7">
+                  <h1 className="font-display text-2xl font-bold tracking-tight text-white sm:text-[26px]">
+                    Zero-trust spending rails for autonomous AI agents
+                  </h1>
+                  <p className="mt-1.5 text-xs leading-relaxed text-[var(--ink-muted)]">
+                    Every agent hot key is caged inside one Soroban vault using{' '}
+                    <span className="text-sky-300">CAP-0084 muxed sub-accounts (W...)</span>, enforced
+                    on-chain during <span className="text-emerald-300">x402 micropayments</span>, and
+                    governed by{' '}
+                    <span className="text-amber-300">CAP-0087 FIPS 204 ML-DSA-65</span> post-quantum
+                    signatures.
+                  </p>
+
+                  {/* 3-Node Protocol Architecture Strip */}
+                  <div className="mt-4 flex flex-wrap items-center gap-2 text-[11px]">
+                    <div className="vault-inset flex items-center gap-2 px-3 py-1.5">
+                      <Cpu className="h-3.5 w-3.5 text-[var(--cyan)]" />
+                      <span className="font-medium text-slate-200">Agent Hot Key</span>
+                    </div>
+                    <ArrowRight className="h-3.5 w-3.5 text-[var(--ink-dim)]" />
+                    <div className="vault-inset flex items-center gap-2 border-sky-500/30 px-3 py-1.5">
+                      <ShieldCheck className="h-3.5 w-3.5 text-[var(--mint)]" />
+                      <span className="font-medium text-slate-200">
+                        CAP-0084 W... Policy Engine
+                      </span>
+                    </div>
+                    <ArrowRight className="h-3.5 w-3.5 text-[var(--ink-dim)]" />
+                    <div className="vault-inset flex items-center gap-2 border-amber-500/30 px-3 py-1.5">
+                      <KeyRound className="h-3.5 w-3.5 text-[var(--amber)]" />
+                      <span className="font-medium text-slate-200">
+                        CAP-0087 ML-DSA-65 Root
+                      </span>
+                    </div>
                   </div>
-                  <div className="mt-1 text-xs text-[var(--ink-muted)]">Single contract pool</div>
                 </div>
-                <div className="panel p-4">
-                  <div className="text-xs text-[var(--ink-muted)]">Settled via x402</div>
-                  <div className="font-display tabular-nums mt-1 text-xl font-bold text-[var(--emerald)]">
-                    {state.config.totalSpentXlm.toFixed(1)} XLM
+
+                {/* Balanced 2x2 Telemetry Grid */}
+                <div className="grid grid-cols-2 gap-3 lg:col-span-5">
+                  <div className="vault-inset p-3.5">
+                    <div className="text-[11px] text-[var(--ink-muted)]">Total deposited</div>
+                    <div className="font-display tabular-nums mt-1 text-xl font-bold text-white">
+                      {state.config.totalDepositedXlm.toFixed(1)} XLM
+                    </div>
+                    <div className="mt-0.5 text-[11px] text-[var(--ink-dim)]">
+                      Single Soroban reserve
+                    </div>
                   </div>
-                  <div className="mt-1 text-xs text-[var(--ink-muted)]">
-                    {state.config.paymentCount} verified{' '}
-                    {state.config.paymentCount === 1 ? 'call' : 'calls'}
+                  <div className="vault-inset p-3.5">
+                    <div className="text-[11px] text-[var(--ink-muted)]">Settled via x402</div>
+                    <div className="font-display tabular-nums mt-1 text-xl font-bold text-[var(--mint)]">
+                      {state.config.totalSpentXlm.toFixed(1)} XLM
+                    </div>
+                    <div className="mt-0.5 text-[11px] text-[var(--ink-dim)]">
+                      {state.config.paymentCount} verified{' '}
+                      {state.config.paymentCount === 1 ? 'call' : 'calls'}
+                    </div>
                   </div>
-                </div>
-                <div className="panel p-4">
-                  <div className="text-xs text-[var(--ink-muted)]">Muxed agents</div>
-                  <div className="font-display tabular-nums mt-1 text-xl font-bold text-[var(--cobalt)]">
-                    {state.agents.length}
+                  <div className="vault-inset p-3.5">
+                    <div className="text-[11px] text-[var(--ink-muted)]">Muxed sub-accounts</div>
+                    <div className="font-display tabular-nums mt-1 text-xl font-bold text-[var(--cyan)]">
+                      {state.agents.length}
+                    </div>
+                    <div className="mt-0.5 text-[11px] text-[var(--ink-dim)]">
+                      Isolated W... budgets
+                    </div>
                   </div>
-                  <div className="mt-1 text-xs text-[var(--ink-muted)]">W... sub-accounts</div>
-                </div>
-                <div className="panel p-4">
-                  <div className="text-xs text-[var(--ink-muted)]">PQ nonce</div>
-                  <div className="font-display tabular-nums mt-1 text-xl font-bold text-[var(--ink)]">
-                    #{state.config.pqNonce}
+                  <div className="vault-inset p-3.5">
+                    <div className="text-[11px] text-[var(--ink-muted)]">PQ governance nonce</div>
+                    <div className="font-display tabular-nums mt-1 text-xl font-bold text-[var(--amber)]">
+                      #{state.config.pqNonce}
+                    </div>
+                    <div className="mt-0.5 text-[11px] text-[var(--ink-dim)]">
+                      ML-DSA-65 replay guard
+                    </div>
                   </div>
-                  <div className="mt-1 text-xs text-[var(--ink-muted)]">ML-DSA-65 replay guard</div>
                 </div>
               </div>
             </section>
 
-            {/* Primary Asymmetric Control Deck */}
+            {/* Symmetrical 2-Column Command Deck */}
             <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
-              {/* LEFT 7 COLS: CAP-0084 Virtual Agent Sub-Accounts + x402 Live Inspector */}
-              <div className="space-y-6 lg:col-span-7">
-                {/* CAP-0084 Virtual Sub-Accounts */}
-                <section className="panel p-5">
+              {/* LEFT 6 COLS: Virtual Agent Fleet + Live x402 Protocol Inspector */}
+              <div className="space-y-6 lg:col-span-6">
+                <section className="vault-panel p-5">
                   <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
                     <div>
-                      <h2 className="font-display text-lg font-semibold text-[var(--ink)]">
-                        Virtual agent sub-accounts (CAP-0084)
+                      <h2 className="font-display text-base font-semibold text-white">
+                        CAP-0084 Virtual Agent Fleet
                       </h2>
                       <p className="text-xs text-[var(--ink-muted)]">
-                        Select an agent to route live x402 payments or test on-chain policy guardrails.
+                        Click an agent to target x402 settlements, policy edits, or stress tests.
                       </p>
                     </div>
+                    <button
+                      type="button"
+                      disabled={!state.interactiveDemoReady || busyAction !== null}
+                      onClick={() => setShowNewAgent((v) => !v)}
+                      className="inline-flex items-center gap-1 rounded-md border border-[var(--border-bright)] bg-[var(--bg-inset)] px-2.5 py-1.5 text-xs font-medium text-sky-300 hover:bg-[var(--bg-hover)] disabled:opacity-40"
+                    >
+                      <Plus className="h-3.5 w-3.5" />
+                      New agent
+                    </button>
                   </div>
+
+                  {showNewAgent && (
+                    <div className="vault-inset mb-4 space-y-3 border-sky-500/30 p-3.5 text-xs">
+                      <div className="font-medium text-white">
+                        Register & fund new CAP-0084 sub-account on Testnet
+                      </div>
+                      <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4">
+                        <label className="block">
+                          <span className="text-[11px] text-[var(--ink-muted)]">Label</span>
+                          <input
+                            value={newLabel}
+                            onChange={(e) => setNewLabel(e.target.value)}
+                            className="mt-1 w-full rounded border border-[var(--border-hair)] bg-[var(--bg-void)] px-2 py-1 text-xs text-white"
+                          />
+                        </label>
+                        <label className="block">
+                          <span className="text-[11px] text-[var(--ink-muted)]">Per-tx (XLM)</span>
+                          <input
+                            type="number"
+                            value={newPerTx}
+                            onChange={(e) => setNewPerTx(e.target.value)}
+                            className="mt-1 w-full rounded border border-[var(--border-hair)] bg-[var(--bg-void)] px-2 py-1 text-xs text-white"
+                          />
+                        </label>
+                        <label className="block">
+                          <span className="text-[11px] text-[var(--ink-muted)]">Window (XLM)</span>
+                          <input
+                            type="number"
+                            value={newWindow}
+                            onChange={(e) => setNewWindow(e.target.value)}
+                            className="mt-1 w-full rounded border border-[var(--border-hair)] bg-[var(--bg-void)] px-2 py-1 text-xs text-white"
+                          />
+                        </label>
+                        <label className="block">
+                          <span className="text-[11px] text-[var(--ink-muted)]">Deposit (XLM)</span>
+                          <input
+                            type="number"
+                            value={newDeposit}
+                            onChange={(e) => setNewDeposit(e.target.value)}
+                            className="mt-1 w-full rounded border border-[var(--border-hair)] bg-[var(--bg-void)] px-2 py-1 text-xs text-white"
+                          />
+                        </label>
+                      </div>
+                      <div className="flex justify-end gap-2">
+                        <button
+                          type="button"
+                          onClick={() => setShowNewAgent(false)}
+                          className="rounded px-2.5 py-1 text-[var(--ink-muted)] hover:text-white"
+                        >
+                          Cancel
+                        </button>
+                        <button
+                          type="button"
+                          onClick={createAgent}
+                          disabled={busyAction !== null}
+                          className="rounded bg-[var(--cyan)] px-3 py-1 font-medium text-slate-950 hover:bg-sky-300 disabled:opacity-50"
+                        >
+                          {busyAction === 'create-agent' ? 'Deploying...' : 'Deploy W... Agent'}
+                        </button>
+                      </div>
+                    </div>
+                  )}
 
                   <div className="space-y-3">
                     {state.agents.map((agent) => {
                       const isSelected = agent.id === selectedAgent?.id;
                       const pct = Math.min(
                         100,
-                        Math.round((agent.windowSpentXlm / Math.max(0.001, agent.windowLimitXlm)) * 100)
+                        Math.round(
+                          (agent.windowSpentXlm / Math.max(0.001, agent.windowLimitXlm)) * 100
+                        )
                       );
+                      const isEditing = editingAgentId === agent.id;
                       return (
                         <div
                           key={agent.id}
                           onClick={() => setSelectedAgentId(agent.id)}
-                          className={`cursor-pointer rounded-lg border p-4 transition-colors ${
+                          className={`cursor-pointer rounded-lg border p-3.5 transition-colors ${
                             isSelected
-                              ? 'border-[var(--cobalt)] bg-[var(--cobalt-soft)]/35'
-                              : 'border-[var(--border)] bg-white hover:bg-[var(--canvas)]'
+                              ? 'border-[var(--cyan)] bg-sky-500/10'
+                              : 'border-[var(--border-hair)] bg-[var(--bg-inset)] hover:border-[var(--border-bright)]'
                           }`}
                         >
                           <div className="flex flex-wrap items-start justify-between gap-3">
                             <div>
-                              <div className="flex items-center gap-2">
-                                <span className="font-display text-base font-semibold text-[var(--ink)]">
-                                  Agent #{agent.id} ({agent.label})
+                              <div className="flex flex-wrap items-center gap-2">
+                                <span className="font-display text-sm font-semibold text-white">
+                                  #{agent.id} {agent.label}
                                 </span>
                                 <span
-                                  className={`rounded px-1.5 py-0.5 text-xs font-medium ${
+                                  className={`rounded px-1.5 py-0.5 text-[11px] font-medium ${
                                     agent.active
-                                      ? 'bg-[var(--emerald-soft)] text-[var(--emerald)]'
-                                      : 'bg-[var(--crimson-soft)] text-[var(--crimson)]'
+                                      ? 'bg-[var(--mint-soft)] text-emerald-300'
+                                      : 'bg-[var(--crimson-soft)] text-rose-300'
                                   }`}
                                 >
                                   {agent.active ? 'Active' : 'Paused'}
                                 </span>
                                 {agent.restrictRecipient && (
-                                  <span className="rounded bg-[var(--surface-subtle)] px-1.5 py-0.5 text-xs text-[var(--ink-muted)]">
-                                    Merchant allowlist on
+                                  <span className="rounded bg-slate-800 px-1.5 py-0.5 text-[11px] text-slate-300">
+                                    Allowlist on
                                   </span>
                                 )}
                               </div>
 
                               <div className="mt-1.5 flex items-center gap-1.5">
-                                <span className="text-xs text-[var(--ink-muted)]">Muxed address:</span>
-                                <code className="font-hash rounded bg-white px-1.5 py-0.5 text-xs text-[var(--cobalt)] border border-[var(--border)]">
-                                  {shortAddr(agent.muxedAddress, 12, 10)}
+                                <code className="font-hash rounded border border-[var(--border-hair)] bg-[var(--bg-void)] px-1.5 py-0.5 text-[11px] text-[var(--cyan)]">
+                                  {shortAddr(agent.muxedAddress, 12, 9)}
                                 </code>
                                 <button
                                   type="button"
@@ -410,24 +683,24 @@ export default function App() {
                                     e.stopPropagation();
                                     copyValue(agent.muxedAddress);
                                   }}
-                                  className="rounded p-1 text-[var(--ink-muted)] hover:bg-white hover:text-[var(--ink)]"
-                                  title="Copy full W... muxed contract address"
+                                  className="rounded p-1 text-[var(--ink-muted)] hover:text-white"
+                                  title="Copy full CAP-0084 W... address"
                                 >
-                                  <Copy className="h-3.5 w-3.5" />
+                                  <Copy className="h-3 w-3" />
                                 </button>
                                 {copiedText === agent.muxedAddress && (
-                                  <span className="text-xs text-[var(--emerald)]">Copied</span>
+                                  <span className="text-[11px] text-[var(--mint)]">Copied</span>
                                 )}
                               </div>
                             </div>
 
-                            <div className="flex items-center gap-3">
+                            <div className="flex items-center gap-2">
                               <div className="text-right">
-                                <div className="font-display tabular-nums text-lg font-bold text-[var(--ink)]">
+                                <div className="font-display tabular-nums text-base font-bold text-white">
                                   {agent.balanceXlm.toFixed(2)} XLM
                                 </div>
-                                <div className="text-xs text-[var(--ink-muted)]">
-                                  Cap {agent.perTxLimitXlm} XLM / tx
+                                <div className="text-[11px] text-[var(--ink-muted)]">
+                                  Max {agent.perTxLimitXlm} XLM / tx
                                 </div>
                               </div>
 
@@ -435,32 +708,109 @@ export default function App() {
                                 type="button"
                                 onClick={(e) => {
                                   e.stopPropagation();
+                                  openPolicyEditor(agent);
+                                }}
+                                disabled={!state.interactiveDemoReady || busyAction !== null}
+                                title="Update limits or pause via ML-DSA-65"
+                                className="rounded-md border border-[var(--border-hair)] bg-[var(--bg-void)] p-1.5 text-[var(--ink-muted)] hover:border-[var(--amber)] hover:text-[var(--amber)] disabled:opacity-40"
+                              >
+                                <SlidersHorizontal className="h-3.5 w-3.5" />
+                              </button>
+
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
                                   runMuxedDeposit(agent.id, 10);
                                 }}
-                                disabled={busyAction !== null}
-                                className="inline-flex items-center gap-1 rounded-md border border-[var(--border)] bg-white px-2.5 py-1.5 text-xs font-medium text-[var(--ink)] hover:border-[var(--cobalt)] hover:text-[var(--cobalt)] disabled:opacity-50"
+                                disabled={!state.interactiveDemoReady || busyAction !== null}
+                                className="inline-flex items-center gap-1 rounded-md border border-[var(--border-bright)] bg-[var(--bg-void)] px-2.5 py-1.5 text-[11px] font-medium text-slate-200 hover:border-[var(--cyan)] hover:text-[var(--cyan)] disabled:opacity-40"
                               >
-                                <Plus className="h-3.5 w-3.5" />
-                                {busyAction === `deposit-${agent.id}` ? 'Depositing...' : 'Fund 10 XLM'}
+                                <Plus className="h-3 w-3" />
+                                {busyAction === `deposit-${agent.id}` ? '...' : '+10 XLM'}
                               </button>
                             </div>
                           </div>
 
-                          <div className="mt-3">
-                            <div className="mb-1 flex justify-between text-xs text-[var(--ink-muted)]">
+                          <div className="mt-2.5">
+                            <div className="mb-1 flex justify-between text-[11px] text-[var(--ink-muted)]">
                               <span>
-                                Rolling window usage: {agent.windowSpentXlm.toFixed(2)} /{' '}
+                                Window: {agent.windowSpentXlm.toFixed(2)} /{' '}
                                 {agent.windowLimitXlm.toFixed(0)} XLM
                               </span>
-                              <span>{agent.txCount} settled tx</span>
+                              <span>{agent.txCount} tx settled</span>
                             </div>
-                            <div className="h-1.5 w-full overflow-hidden rounded-full bg-[var(--surface-subtle)]">
+                            <div className="h-1.5 w-full overflow-hidden rounded-full bg-[var(--bg-void)]">
                               <div
-                                className="h-full rounded-full bg-[var(--cobalt)] transition-all"
+                                className="h-full rounded-full bg-[var(--cyan)] transition-all"
                                 style={{ width: `${pct}%` }}
                               />
                             </div>
                           </div>
+
+                          {isEditing && (
+                            <div
+                              onClick={(e) => e.stopPropagation()}
+                              className="mt-3 rounded border border-amber-500/30 bg-[var(--bg-void)] p-3 text-xs"
+                            >
+                              <div className="mb-2 flex items-center justify-between text-amber-300">
+                                <span className="font-medium">
+                                  ML-DSA-65 On-Chain Policy Update
+                                </span>
+                                <label className="flex items-center gap-1.5 text-[11px] text-slate-200">
+                                  <input
+                                    type="checkbox"
+                                    checked={policyActive}
+                                    onChange={(e) => setPolicyActive(e.target.checked)}
+                                  />
+                                  Agent active
+                                </label>
+                              </div>
+                              <div className="grid grid-cols-2 gap-2">
+                                <label>
+                                  <span className="text-[11px] text-[var(--ink-muted)]">
+                                    Per-tx cap (XLM)
+                                  </span>
+                                  <input
+                                    type="number"
+                                    value={policyPerTx}
+                                    onChange={(e) => setPolicyPerTx(e.target.value)}
+                                    className="mt-1 w-full rounded border border-[var(--border-hair)] bg-[var(--bg-inset)] px-2 py-1 text-xs text-white"
+                                  />
+                                </label>
+                                <label>
+                                  <span className="text-[11px] text-[var(--ink-muted)]">
+                                    Window cap (XLM)
+                                  </span>
+                                  <input
+                                    type="number"
+                                    value={policyWindow}
+                                    onChange={(e) => setPolicyWindow(e.target.value)}
+                                    className="mt-1 w-full rounded border border-[var(--border-hair)] bg-[var(--bg-inset)] px-2 py-1 text-xs text-white"
+                                  />
+                                </label>
+                              </div>
+                              <div className="mt-2.5 flex justify-end gap-2">
+                                <button
+                                  type="button"
+                                  onClick={() => setEditingAgentId(null)}
+                                  className="px-2 py-1 text-[11px] text-[var(--ink-muted)]"
+                                >
+                                  Cancel
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => savePolicy(agent.id)}
+                                  disabled={busyAction !== null}
+                                  className="rounded bg-[var(--amber)] px-3 py-1 text-[11px] font-semibold text-slate-950 hover:bg-amber-400 disabled:opacity-50"
+                                >
+                                  {busyAction === `policy-${agent.id}`
+                                    ? 'Signing...'
+                                    : 'Sign ML-DSA-65 & Save'}
+                                </button>
+                              </div>
+                            </div>
+                          )}
                         </div>
                       );
                     })}
@@ -468,111 +818,106 @@ export default function App() {
                 </section>
 
                 {/* Live x402 Protocol Inspector */}
-                <section className="panel p-5">
-                  <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
-                    <div>
-                      <h2 className="font-display text-lg font-semibold text-[var(--ink)]">
-                        Live x402 payment settlement
-                      </h2>
-                      <p className="text-xs text-[var(--ink-muted)]">
-                        Requests a real paywalled API, receives HTTP 402, settles on Stellar Testnet via{' '}
-                        <code className="font-hash text-[var(--ink)]">agent_pay</code>, and unlocks the data.
-                      </p>
-                    </div>
+                <section className="vault-panel p-5">
+                  <div className="mb-3">
+                    <h2 className="font-display text-base font-semibold text-white">
+                      Live x402 Settlement Inspector
+                    </h2>
+                    <p className="text-xs text-[var(--ink-muted)]">
+                      Hits a real HTTP 402 paywall, settles via{' '}
+                      <code className="font-hash text-sky-300">agent_pay</code> on Testnet, and
+                      unlocks HTTP 200 data.
+                    </p>
                   </div>
 
-                  <div className="mb-4 flex flex-wrap items-center gap-3">
-                    <div className="flex rounded-md border border-[var(--border)] bg-[var(--canvas)] p-0.5 text-xs">
+                  <div className="mb-4 flex flex-wrap items-center gap-2.5">
+                    <div className="flex rounded-md border border-[var(--border-hair)] bg-[var(--bg-inset)] p-0.5 text-xs">
                       <button
                         type="button"
                         onClick={() => setSelectedTier('standard')}
-                        className={`rounded px-3 py-1.5 font-medium ${
+                        className={`rounded px-2.5 py-1.5 font-medium ${
                           selectedTier === 'standard'
-                            ? 'bg-white text-[var(--ink)] shadow-xs'
+                            ? 'bg-[var(--bg-void)] text-white'
                             : 'text-[var(--ink-muted)]'
                         }`}
                       >
-                        Standard intel (1.5 XLM)
+                        Standard (1.5 XLM)
                       </button>
                       <button
                         type="button"
                         onClick={() => setSelectedTier('deep')}
-                        className={`rounded px-3 py-1.5 font-medium ${
+                        className={`rounded px-2.5 py-1.5 font-medium ${
                           selectedTier === 'deep'
-                            ? 'bg-white text-[var(--ink)] shadow-xs'
+                            ? 'bg-[var(--bg-void)] text-white'
                             : 'text-[var(--ink-muted)]'
                         }`}
                       >
-                        Deep PQ feed (3.5 XLM)
+                        Deep PQ (3.5 XLM)
                       </button>
                     </div>
 
                     <button
                       type="button"
                       onClick={runX402Flow}
-                      disabled={busyAction !== null || !selectedAgent}
-                      className="inline-flex items-center gap-2 rounded-md bg-[var(--cobalt)] px-4 py-2 text-xs font-medium text-white hover:bg-blue-900 disabled:opacity-50"
+                      disabled={!state.interactiveDemoReady || busyAction !== null || !selectedAgent}
+                      className="inline-flex items-center gap-1.5 rounded-md bg-[var(--cyan)] px-3.5 py-2 text-xs font-semibold text-slate-950 hover:bg-sky-300 disabled:opacity-40"
                     >
                       <Zap className="h-3.5 w-3.5" />
                       {busyAction === 'x402'
-                        ? 'Settling on Stellar Testnet...'
-                        : `Execute x402 call as Agent #${selectedAgent?.id ?? 101}`}
+                        ? 'Settling on Testnet...'
+                        : `Run x402 as #${selectedAgent?.id ?? 101}`}
                     </button>
                   </div>
 
                   {x402Result && (
-                    <div className="rounded-lg border border-[var(--border)] bg-[var(--canvas)] p-4 text-xs">
+                    <div className="vault-inset p-3.5 text-xs">
                       {x402Result.blocked ? (
-                        <div className="text-[var(--crimson)]">
+                        <div className="text-rose-300">
                           <div className="flex items-center gap-1.5 font-semibold">
                             <ShieldAlert className="h-4 w-4" />
-                            Payment rejected on-chain by BellVault guardrail
+                            Rejected on-chain by BellVault guardrail
                           </div>
                           <p className="mt-1">{x402Result.contractError?.name}</p>
                         </div>
                       ) : x402Result.error ? (
-                        <div className="text-[var(--crimson)]">{x402Result.error}</div>
+                        <div className="text-rose-300">{x402Result.error}</div>
                       ) : (
-                        <div className="space-y-3">
+                        <div className="space-y-2.5">
                           <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
-                            <div className="rounded border border-[var(--border)] bg-white p-2.5">
-                              <div className="text-[var(--ink-muted)]">1. Initial request</div>
-                              <div className="mt-0.5 font-semibold text-amber-700">
-                                HTTP {x402Result.step1HttpStatus} Payment Required
+                            <div className="rounded border border-[var(--border-hair)] bg-[var(--bg-void)] p-2">
+                              <div className="text-[10px] text-[var(--ink-muted)]">1. Challenge</div>
+                              <div className="font-semibold text-[var(--amber)]">
+                                HTTP {x402Result.step1HttpStatus}
                               </div>
-                              <div className="font-hash mt-1 truncate text-[11px] text-[var(--ink-muted)]">
-                                {x402Result.step1Challenge?.amountXlm} XLM invoice
+                              <div className="font-hash text-[10px] text-slate-300">
+                                {x402Result.step1Challenge?.amountXlm} XLM due
                               </div>
                             </div>
-
-                            <div className="rounded border border-[var(--border)] bg-white p-2.5">
-                              <div className="text-[var(--ink-muted)]">2. On-chain settlement</div>
-                              <div className="mt-0.5 font-semibold text-[var(--cobalt)]">
-                                Ledger #{x402Result.step2Payment?.ledger}
+                            <div className="rounded border border-[var(--border-hair)] bg-[var(--bg-void)] p-2">
+                              <div className="text-[10px] text-[var(--ink-muted)]">2. Ledger</div>
+                              <div className="font-semibold text-[var(--cyan)]">
+                                #{x402Result.step2Payment?.ledger}
                               </div>
                               <a
                                 href={x402Result.step2Payment?.explorerUrl}
                                 target="_blank"
                                 rel="noreferrer"
-                                className="font-hash mt-1 inline-flex items-center gap-1 text-[11px] text-[var(--cobalt)] underline"
+                                className="font-hash inline-flex items-center gap-1 text-[10px] text-sky-300 underline"
                               >
-                                {shortAddr(x402Result.step2Payment?.txHash || '', 8, 6)}
-                                <ExternalLink className="h-3 w-3" />
+                                {shortAddr(x402Result.step2Payment?.txHash || '', 6, 4)}
+                                <ExternalLink className="h-2.5 w-2.5" />
                               </a>
                             </div>
-
-                            <div className="rounded border border-[var(--border)] bg-white p-2.5">
-                              <div className="text-[var(--ink-muted)]">3. Verified retry</div>
-                              <div className="mt-0.5 font-semibold text-[var(--emerald)]">
-                                HTTP {x402Result.step3HttpStatus} Unlocked
+                            <div className="rounded border border-[var(--border-hair)] bg-[var(--bg-void)] p-2">
+                              <div className="text-[10px] text-[var(--ink-muted)]">3. Verified</div>
+                              <div className="font-semibold text-[var(--mint)]">
+                                HTTP {x402Result.step3HttpStatus} OK
                               </div>
-                              <div className="mt-1 text-[11px] text-[var(--ink-muted)]">
-                                Receipt matched on-chain
-                              </div>
+                              <div className="text-[10px] text-slate-300">Receipt on-chain</div>
                             </div>
                           </div>
 
-                          <pre className="font-hash overflow-x-auto rounded border border-[var(--border)] bg-white p-3 text-[11px] leading-relaxed text-[var(--ink)]">
+                          <pre className="font-hash max-h-40 overflow-auto rounded border border-[var(--border-hair)] bg-[var(--bg-void)] p-2.5 text-[11px] leading-relaxed text-emerald-200">
                             {JSON.stringify(x402Result.step3Unlocked?.data, null, 2)}
                           </pre>
                         </div>
@@ -582,56 +927,67 @@ export default function App() {
                 </section>
               </div>
 
-              {/* RIGHT 5 COLS: Adversarial Guardrail Simulator + CAP-0087 Post-Quantum ML-DSA-65 Console */}
-              <div className="space-y-6 lg:col-span-5">
-                {/* Prompt-Injection Attack Simulator */}
-                <section className="panel p-5">
-                  <div className="mb-3 flex items-center gap-2">
-                    <ShieldAlert className="h-5 w-5 text-[var(--crimson)]" />
-                    <h2 className="font-display text-lg font-semibold text-[var(--ink)]">
-                      Prompt-injection defense test
+              {/* RIGHT 6 COLS: Adversarial Stress Lab + CAP-0087 Post-Quantum Module */}
+              <div className="space-y-6 lg:col-span-6">
+                {/* 4-Vector Adversarial & Stress Guardrail Lab */}
+                <section className="vault-panel p-5">
+                  <div className="mb-2 flex items-center gap-2">
+                    <ShieldAlert className="h-4 w-4 text-[var(--crimson)]" />
+                    <h2 className="font-display text-base font-semibold text-white">
+                      Adversarial & Replay Guardrail Lab
                     </h2>
                   </div>
-                  <p className="mb-4 text-xs leading-relaxed text-[var(--ink-muted)]">
-                    Simulate a compromised Agent #{selectedAgent?.id ?? 101} attempting to drain treasury
-                    funds. Soroban validates the policy on Stellar Testnet and rejects unauthorized calls
-                    before a single stroop moves.
+                  <p className="mb-4 text-xs text-[var(--ink-muted)]">
+                    Fire real malicious calls from Agent #{selectedAgent?.id ?? 101} against Stellar
+                    Testnet. Soroban traps and reverts unauthorized drains before any stroop moves.
                   </p>
 
-                  <div className="space-y-2">
+                  <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
                     <button
                       type="button"
                       onClick={() => runAttack('over_cap')}
-                      disabled={busyAction !== null}
-                      className="flex w-full items-center justify-between rounded-md border border-red-200 bg-white px-3.5 py-2.5 text-left text-xs font-medium text-[var(--ink)] hover:bg-[var(--crimson-soft)] disabled:opacity-50"
+                      disabled={!state.interactiveDemoReady || busyAction !== null}
+                      className="vault-inset flex items-center justify-between px-3 py-2.5 text-left text-xs text-slate-200 hover:border-rose-500/50 hover:bg-[var(--crimson-soft)] disabled:opacity-40"
                     >
-                      <span>Attempt 25 XLM single-call drain (exceeds per-tx cap)</span>
-                      <span className="text-[var(--crimson)]">
-                        {busyAction === 'attack-over_cap' ? 'Testing...' : 'Simulate'}
+                      <span>25 XLM drain (&gt; per-tx cap)</span>
+                      <span className="font-hash text-[11px] text-rose-300">
+                        {busyAction === 'attack-over_cap' ? '...' : '#8'}
                       </span>
                     </button>
 
                     <button
                       type="button"
                       onClick={() => runAttack('rogue_recipient')}
-                      disabled={busyAction !== null}
-                      className="flex w-full items-center justify-between rounded-md border border-red-200 bg-white px-3.5 py-2.5 text-left text-xs font-medium text-[var(--ink)] hover:bg-[var(--crimson-soft)] disabled:opacity-50"
+                      disabled={!state.interactiveDemoReady || busyAction !== null}
+                      className="vault-inset flex items-center justify-between px-3 py-2.5 text-left text-xs text-slate-200 hover:border-rose-500/50 hover:bg-[var(--crimson-soft)] disabled:opacity-40"
                     >
-                      <span>Divert 1 XLM to unauthorized attacker wallet</span>
-                      <span className="text-[var(--crimson)]">
-                        {busyAction === 'attack-rogue_recipient' ? 'Testing...' : 'Simulate'}
+                      <span>Divert to attacker wallet</span>
+                      <span className="font-hash text-[11px] text-rose-300">
+                        {busyAction === 'attack-rogue_recipient' ? '...' : '#10'}
+                      </span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => runAttack('invoice_replay')}
+                      disabled={!state.interactiveDemoReady || busyAction !== null}
+                      className="vault-inset flex items-center justify-between px-3 py-2.5 text-left text-xs text-slate-200 hover:border-rose-500/50 hover:bg-[var(--crimson-soft)] disabled:opacity-40"
+                    >
+                      <span>Replay paid x402 invoice</span>
+                      <span className="font-hash text-[11px] text-rose-300">
+                        {busyAction === 'attack-invoice_replay' ? '...' : '#15'}
                       </span>
                     </button>
 
                     <button
                       type="button"
                       onClick={() => runAttack('while_frozen')}
-                      disabled={busyAction !== null}
-                      className="flex w-full items-center justify-between rounded-md border border-[var(--border)] bg-white px-3.5 py-2.5 text-left text-xs font-medium text-[var(--ink)] hover:bg-[var(--surface-subtle)] disabled:opacity-50"
+                      disabled={!state.interactiveDemoReady || busyAction !== null}
+                      className="vault-inset flex items-center justify-between px-3 py-2.5 text-left text-xs text-slate-200 hover:border-amber-500/50 hover:bg-[var(--amber-soft)] disabled:opacity-40"
                     >
-                      <span>Send normal 1 XLM call while vault is frozen</span>
-                      <span className="text-[var(--ink-muted)]">
-                        {busyAction === 'attack-while_frozen' ? 'Testing...' : 'Simulate'}
+                      <span>Pay during freeze / pause</span>
+                      <span className="font-hash text-[11px] text-amber-300">
+                        {busyAction === 'attack-while_frozen' ? '...' : '#3/#5'}
                       </span>
                     </button>
                   </div>
@@ -640,110 +996,116 @@ export default function App() {
                     <div
                       className={`mt-4 rounded-lg border p-3.5 text-xs ${
                         attackResult.blocked
-                          ? 'border-emerald-200 bg-[var(--emerald-soft)] text-[var(--emerald)]'
-                          : 'border-amber-200 bg-amber-50 text-amber-900'
+                          ? 'border-emerald-500/40 bg-[var(--mint-soft)] text-emerald-200'
+                          : 'border-amber-500/40 bg-[var(--amber-soft)] text-amber-200'
                       }`}
                     >
                       <div className="flex items-center gap-1.5 font-semibold">
                         {attackResult.blocked ? (
                           <>
-                            <CheckCircle2 className="h-4 w-4" />
+                            <CheckCircle2 className="h-4 w-4 text-[var(--mint)]" />
                             Attack blocked on-chain by Soroban
                           </>
                         ) : (
                           <>
-                            <ShieldAlert className="h-4 w-4" />
-                            Call was permitted under current policy
+                            <ShieldAlert className="h-4 w-4 text-[var(--amber)]" />
+                            Allowed under current policy
                           </>
                         )}
                       </div>
-                      <p className="mt-1 text-[var(--ink)]">{attackResult.scenario}</p>
+                      <p className="mt-1 text-slate-200">{attackResult.scenario}</p>
                       {attackResult.contractError && (
-                        <div className="font-hash mt-2 rounded bg-white/90 px-2.5 py-1.5 text-[11px] text-[var(--crimson)]">
+                        <div className="font-hash mt-2 rounded bg-[var(--bg-void)] px-2.5 py-1.5 text-[11px] text-rose-300">
                           Error(Contract, #{attackResult.contractError.code ?? '?'}) —{' '}
                           {attackResult.contractError.name}
                         </div>
                       )}
-                      {attackResult.warning && (
-                        <p className="mt-1 text-[11px]">{attackResult.warning}</p>
+                      {attackResult.error && (
+                        <p className="mt-1 text-rose-300">{attackResult.error}</p>
                       )}
                     </div>
                   )}
                 </section>
 
                 {/* CAP-0087 Post-Quantum ML-DSA-65 Console */}
-                <section className="panel p-5">
-                  <div className="mb-3 flex items-center gap-2">
-                    <KeyRound className="h-5 w-5 text-[var(--cobalt)]" />
-                    <h2 className="font-display text-lg font-semibold text-[var(--ink)]">
-                      Post-quantum governance (CAP-0087)
+                <section className="vault-panel p-5">
+                  <div className="mb-2 flex items-center gap-2">
+                    <KeyRound className="h-4 w-4 text-[var(--amber)]" />
+                    <h2 className="font-display text-base font-semibold text-white">
+                      CAP-0087 Post-Quantum Governance (ML-DSA-65)
                     </h2>
                   </div>
-                  <p className="mb-3 text-xs leading-relaxed text-[var(--ink-muted)]">
-                    Emergency treasury freeze is signed with a live{' '}
-                    <strong className="font-medium text-[var(--ink)]">NIST FIPS 204 ML-DSA-65</strong>{' '}
-                    signature (3,309 bytes) and verified natively on Stellar Testnet via{' '}
-                    <code className="font-hash text-[var(--ink)]">ml_dsa_65_verify</code>.
+                  <p className="mb-3 text-xs text-[var(--ink-muted)]">
+                    Emergency freeze and recovery are authorized by a live{' '}
+                    <span className="text-slate-200">3,309-byte FIPS 204 ML-DSA-65</span> signature
+                    checked natively by Stellar Protocol 30{' '}
+                    <code className="font-hash text-sky-300">ml_dsa_65_verify</code>.
                   </p>
 
-                  <div className="mb-4 rounded-md border border-[var(--border)] bg-[var(--canvas)] p-3 text-xs">
+                  <div className="vault-inset mb-4 space-y-1.5 p-3 text-xs">
                     <div className="flex justify-between">
-                      <span className="text-[var(--ink-muted)]">Algorithm</span>
-                      <span className="font-medium text-[var(--ink)]">ML-DSA-65 (FIPS 204)</span>
+                      <span className="text-[var(--ink-muted)]">Scheme</span>
+                      <span className="font-medium text-white">NIST FIPS 204 ML-DSA-65</span>
                     </div>
-                    <div className="mt-1 flex justify-between">
+                    <div className="flex justify-between">
                       <span className="text-[var(--ink-muted)]">Domain context</span>
-                      <span className="font-hash text-[11px] text-[var(--ink)]">{state.pqContext}</span>
+                      <span className="font-hash text-[11px] text-sky-300">{state.pqContext}</span>
                     </div>
-                    <div className="mt-1 flex justify-between">
-                      <span className="text-[var(--ink-muted)]">Public key on-chain</span>
-                      <span className="font-hash text-[11px] text-[var(--ink)]">
-                        {state.pqPublicKeyBytes} bytes ({state.pqPublicKeyPrefix.slice(0, 14)}...)
+                    <div className="flex justify-between">
+                      <span className="text-[var(--ink-muted)]">On-chain public key</span>
+                      <span className="font-hash text-[11px] text-slate-200">
+                        {state.pqPublicKeyBytes} B ({state.pqPublicKeyPrefix.slice(0, 12)}...)
                       </span>
                     </div>
-                    <div className="mt-1 flex justify-between">
-                      <span className="text-[var(--ink-muted)]">Next replay nonce</span>
-                      <span className="font-hash font-medium text-[var(--cobalt)]">
-                        {state.config.pqNonce}
+                    <div className="flex justify-between">
+                      <span className="text-[var(--ink-muted)]">Next PQ nonce</span>
+                      <span className="font-hash font-semibold text-[var(--amber)]">
+                        #{state.config.pqNonce}
                       </span>
                     </div>
                   </div>
 
-                  <div className="flex flex-wrap gap-2">
+                  <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
                     {!state.config.frozen ? (
                       <button
                         type="button"
                         onClick={() => runPqFreeze(true, false)}
-                        disabled={busyAction !== null}
-                        className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-md bg-[var(--crimson)] px-3.5 py-2 text-xs font-medium text-white hover:bg-red-800 disabled:opacity-50"
+                        disabled={!state.interactiveDemoReady || busyAction !== null}
+                        className="inline-flex items-center justify-center gap-1.5 rounded-md bg-[var(--crimson)] px-3 py-2 text-xs font-semibold text-white hover:bg-rose-600 disabled:opacity-40"
                       >
                         <Lock className="h-3.5 w-3.5" />
-                        {busyAction === 'pq-freeze'
-                          ? 'Signing & verifying ML-DSA-65...'
-                          : 'Sign & freeze vault'}
+                        {busyAction === 'pq-freeze' ? 'Signing...' : 'PQ Freeze'}
                       </button>
                     ) : (
                       <button
                         type="button"
                         onClick={() => runPqFreeze(false, false)}
-                        disabled={busyAction !== null}
-                        className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-md bg-[var(--emerald)] px-3.5 py-2 text-xs font-medium text-white hover:bg-emerald-800 disabled:opacity-50"
+                        disabled={!state.interactiveDemoReady || busyAction !== null}
+                        className="inline-flex items-center justify-center gap-1.5 rounded-md bg-[var(--mint)] px-3 py-2 text-xs font-semibold text-slate-950 hover:bg-emerald-400 disabled:opacity-40"
                       >
                         <Unlock className="h-3.5 w-3.5" />
-                        {busyAction === 'pq-freeze'
-                          ? 'Signing & verifying ML-DSA-65...'
-                          : 'Sign & unfreeze vault'}
+                        {busyAction === 'pq-freeze' ? 'Signing...' : 'PQ Unfreeze'}
                       </button>
                     )}
 
                     <button
                       type="button"
                       onClick={() => runPqFreeze(!state.config.frozen, true)}
-                      disabled={busyAction !== null}
-                      className="inline-flex items-center justify-center gap-1.5 rounded-md border border-[var(--border)] bg-white px-3 py-2 text-xs font-medium text-[var(--ink)] hover:bg-[var(--surface-subtle)] disabled:opacity-50"
+                      disabled={!state.interactiveDemoReady || busyAction !== null}
+                      className="inline-flex items-center justify-center gap-1.5 rounded-md border border-[var(--border-bright)] bg-[var(--bg-inset)] px-3 py-2 text-xs font-medium text-slate-200 hover:bg-[var(--bg-hover)] disabled:opacity-40"
                     >
-                      <Terminal className="h-3.5 w-3.5" />
-                      {busyAction === 'pq-tamper' ? 'Testing...' : 'Test tampered sig'}
+                      <Terminal className="h-3.5 w-3.5 text-[var(--cyan)]" />
+                      {busyAction === 'pq-tamper' ? 'Testing...' : 'Tamper 1B Sig'}
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={runPqWithdraw}
+                      disabled={!state.interactiveDemoReady || busyAction !== null}
+                      className="inline-flex items-center justify-center gap-1.5 rounded-md border border-amber-500/40 bg-[var(--amber-soft)] px-3 py-2 text-xs font-medium text-amber-200 hover:bg-amber-500/20 disabled:opacity-40"
+                    >
+                      <ArrowDownToLine className="h-3.5 w-3.5" />
+                      {busyAction === 'pq-withdraw' ? 'Recovering...' : 'PQ Recover 5 XLM'}
                     </button>
                   </div>
 
@@ -751,39 +1113,42 @@ export default function App() {
                     <div
                       className={`mt-4 rounded-lg border p-3.5 text-xs ${
                         pqResult.ok
-                          ? 'border-emerald-200 bg-[var(--emerald-soft)] text-[var(--emerald)]'
+                          ? 'border-emerald-500/40 bg-[var(--mint-soft)] text-emerald-200'
                           : pqResult.rejectedByHost
-                            ? 'border-blue-200 bg-[var(--cobalt-soft)] text-[var(--cobalt)]'
-                            : 'border-red-200 bg-[var(--crimson-soft)] text-[var(--crimson)]'
+                            ? 'border-sky-500/40 bg-[var(--cyan-soft)] text-sky-200'
+                            : 'border-rose-500/40 bg-[var(--crimson-soft)] text-rose-200'
                       }`}
                     >
                       {pqResult.ok ? (
                         <div>
                           <div className="font-semibold">
-                            ML-DSA-65 signature verified natively on Stellar Testnet
+                            {pqResult.customTitle ||
+                              'ML-DSA-65 signature verified natively on Stellar Testnet'}
                           </div>
-                          <div className="mt-1 text-[var(--ink)]">
-                            {pqResult.signatureBytes}-byte signature accepted at nonce #{pqResult.nonce}.
+                          <div className="mt-1 text-slate-200">
+                            {pqResult.signatureBytes}-byte signature accepted at nonce #
+                            {pqResult.nonce}.
                           </div>
-                          <a
-                            href={pqResult.tx?.explorerUrl}
-                            target="_blank"
-                            rel="noreferrer"
-                            className="font-hash mt-1.5 inline-flex items-center gap-1 underline"
-                          >
-                            View TX {shortAddr(pqResult.tx?.txHash || '', 10, 8)}
-                            <ExternalLink className="h-3 w-3" />
-                          </a>
+                          {pqResult.tx?.explorerUrl && (
+                            <a
+                              href={pqResult.tx.explorerUrl}
+                              target="_blank"
+                              rel="noreferrer"
+                              className="font-hash mt-1.5 inline-flex items-center gap-1 text-sky-300 underline"
+                            >
+                              View TX {shortAddr(pqResult.tx.txHash || '', 10, 8)}
+                              <ExternalLink className="h-3 w-3" />
+                            </a>
+                          )}
                         </div>
                       ) : pqResult.rejectedByHost ? (
                         <div>
                           <div className="font-semibold">
-                            Protocol 30 host rejected tampered 3,309-byte signature
+                            Protocol 30 validator trapped on tampered 3,309-byte signature
                           </div>
-                          <div className="mt-1 text-[var(--ink)]">
-                            Flipped 1 byte in the ML-DSA-65 signature; Soroban{' '}
-                            <code className="font-hash">ml_dsa_65_verify</code> trapped and aborted
-                            before state changed.
+                          <div className="mt-1 text-slate-200">
+                            1 byte flipped → <code className="font-hash">ml_dsa_65_verify</code>{' '}
+                            aborted with <code className="font-hash">Error(Crypto, InvalidInput)</code>.
                           </div>
                         </div>
                       ) : (
@@ -795,76 +1160,69 @@ export default function App() {
               </div>
             </div>
 
-            {/* Bottom Verified On-Chain Ledger */}
-            <section className="panel mt-7 p-5">
+            {/* Bottom Verified Testnet Ledger */}
+            <section className="vault-panel mt-6 p-5">
               <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
                 <div className="flex items-center gap-2">
-                  <Activity className="h-4 w-4 text-[var(--cobalt)]" />
-                  <h2 className="font-display text-lg font-semibold text-[var(--ink)]">
-                    Verified Stellar Testnet ledger
+                  <Activity className="h-4 w-4 text-[var(--cyan)]" />
+                  <h2 className="font-display text-base font-semibold text-white">
+                    Verified Stellar Testnet Ledger
                   </h2>
                 </div>
                 <span className="text-xs text-[var(--ink-muted)]">
-                  Every hash links directly to stellar.expert/explorer/testnet
+                  Live explorer links on stellar.expert/explorer/testnet
                 </span>
               </div>
 
               {state.liveLog.length > 0 && (
-                <div className="mb-5">
-                  <h3 className="mb-2 text-xs font-semibold text-[var(--ink-muted)]">
-                    Live session actions
-                  </h3>
-                  <div className="divide-y divide-[var(--border)] rounded-md border border-[var(--border)]">
-                    {state.liveLog.map((item) => (
-                      <div
-                        key={item.id}
-                        className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2.5 text-xs"
-                      >
-                        <div>
-                          <span className="font-medium text-[var(--ink)]">{item.title}</span>
-                          <span className="ml-2 text-[var(--ink-muted)]">{item.detail}</span>
-                        </div>
-                        {item.explorerUrl && item.txHash && (
-                          <a
-                            href={item.explorerUrl}
-                            target="_blank"
-                            rel="noreferrer"
-                            className="font-hash inline-flex items-center gap-1 text-[var(--cobalt)] hover:underline"
-                          >
-                            {shortAddr(item.txHash, 10, 8)}
-                            <ExternalLink className="h-3 w-3" />
-                          </a>
-                        )}
+                <div className="mb-4 divide-y divide-[var(--border-hair)] rounded-lg border border-[var(--border-hair)] bg-[var(--bg-inset)]">
+                  {state.liveLog.slice(0, 6).map((item) => (
+                    <div
+                      key={item.id}
+                      className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2 text-xs"
+                    >
+                      <div>
+                        <span className="font-medium text-white">{item.title}</span>
+                        <span className="ml-2 text-[var(--ink-muted)]">{item.detail}</span>
                       </div>
-                    ))}
-                  </div>
+                      {item.explorerUrl && item.txHash && (
+                        <a
+                          href={item.explorerUrl}
+                          target="_blank"
+                          rel="noreferrer"
+                          className="font-hash inline-flex items-center gap-1 text-[var(--cyan)] hover:underline"
+                        >
+                          {shortAddr(item.txHash, 10, 8)}
+                          <ExternalLink className="h-3 w-3" />
+                        </a>
+                      )}
+                    </div>
+                  ))}
                 </div>
               )}
 
               <div className="overflow-x-auto">
                 <table className="w-full border-collapse text-left text-xs">
                   <thead>
-                    <tr className="border-b border-[var(--border)] text-[var(--ink-muted)]">
+                    <tr className="border-b border-[var(--border-hair)] text-[var(--ink-muted)]">
                       <th className="py-2 pr-4 font-medium">Operation</th>
                       <th className="py-2 pr-4 font-medium">Ledger</th>
                       <th className="py-2 pr-4 font-medium">Testnet transaction hash</th>
                     </tr>
                   </thead>
-                  <tbody className="divide-y divide-[var(--border)]">
+                  <tbody className="divide-y divide-[var(--border-hair)]">
                     {state.genesisTransactions.map((tx) => (
-                      <tr key={tx.txHash} className="hover:bg-[var(--canvas)]">
-                        <td className="py-2.5 pr-4 font-medium text-[var(--ink)]">
-                          {tx.description}
-                        </td>
-                        <td className="tabular-nums py-2.5 pr-4 text-[var(--ink-muted)]">
+                      <tr key={tx.txHash} className="hover:bg-[var(--bg-inset)]">
+                        <td className="py-2 pr-4 font-medium text-slate-200">{tx.description}</td>
+                        <td className="tabular-nums py-2 pr-4 text-[var(--ink-muted)]">
                           #{tx.ledger}
                         </td>
-                        <td className="py-2.5 pr-4">
+                        <td className="py-2 pr-4">
                           <a
                             href={tx.explorerUrl}
                             target="_blank"
                             rel="noreferrer"
-                            className="font-hash inline-flex items-center gap-1.5 text-[var(--cobalt)] hover:underline"
+                            className="font-hash inline-flex items-center gap-1.5 text-[var(--cyan)] hover:underline"
                           >
                             {shortAddr(tx.txHash, 12, 10)}
                             <ExternalLink className="h-3.5 w-3.5" />

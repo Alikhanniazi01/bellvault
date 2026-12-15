@@ -12,32 +12,54 @@ use soroban_sdk::{
 pub use types::{AgentPolicy, DataKey, PaymentReceipt, VaultConfig, VaultError, PQ_CONTEXT};
 
 const MAX_RECENT_RECEIPTS: u32 = 25;
+const INSTANCE_LIFETIME_THRESHOLD: u32 = 17_280; // ~1 day at 5s/ledger
+const INSTANCE_BUMP_AMOUNT: u32 = 518_400; // ~30 days
+const PERSISTENT_LIFETIME_THRESHOLD: u32 = 17_280;
+const PERSISTENT_BUMP_AMOUNT: u32 = 518_400;
 
 #[contract]
 pub struct BellVault;
 
-fn load_config(env: &Env) -> Result<VaultConfig, VaultError> {
+fn bump_instance(env: &Env) {
     env.storage()
         .instance()
+        .extend_ttl(INSTANCE_LIFETIME_THRESHOLD, INSTANCE_BUMP_AMOUNT);
+}
+
+fn load_config(env: &Env) -> Result<VaultConfig, VaultError> {
+    let cfg = env
+        .storage()
+        .instance()
         .get(&DataKey::Config)
-        .ok_or(VaultError::NotInitialized)
+        .ok_or(VaultError::NotInitialized)?;
+    bump_instance(env);
+    Ok(cfg)
 }
 
 fn save_config(env: &Env, cfg: &VaultConfig) {
     env.storage().instance().set(&DataKey::Config, cfg);
+    bump_instance(env);
 }
 
 fn load_agent(env: &Env, agent_id: u64) -> Result<AgentPolicy, VaultError> {
+    let key = DataKey::Agent(agent_id);
+    let agent = env
+        .storage()
+        .persistent()
+        .get(&key)
+        .ok_or(VaultError::AgentNotFound)?;
     env.storage()
         .persistent()
-        .get(&DataKey::Agent(agent_id))
-        .ok_or(VaultError::AgentNotFound)
+        .extend_ttl(&key, PERSISTENT_LIFETIME_THRESHOLD, PERSISTENT_BUMP_AMOUNT);
+    Ok(agent)
 }
 
 fn save_agent(env: &Env, agent: &AgentPolicy) {
+    let key = DataKey::Agent(agent.agent_id);
+    env.storage().persistent().set(&key, agent);
     env.storage()
         .persistent()
-        .set(&DataKey::Agent(agent.agent_id), agent);
+        .extend_ttl(&key, PERSISTENT_LIFETIME_THRESHOLD, PERSISTENT_BUMP_AMOUNT);
 }
 
 /// Builds the canonical domain-bound prefix:
@@ -78,7 +100,7 @@ impl BellVault {
         let cfg = VaultConfig {
             owner,
             pq_pubkey,
-            token,
+            token: token.clone(),
             frozen: false,
             pq_nonce: 0,
             total_deposited: 0,
@@ -93,7 +115,7 @@ impl BellVault {
             .instance()
             .set(&DataKey::RecentReceipts, &Vec::<PaymentReceipt>::new(&env));
 
-        env.events().publish((symbol_short!("init"),), (cfg.token,));
+        env.events().publish((symbol_short!("init"),), (token,));
         Ok(())
     }
 
@@ -115,6 +137,9 @@ impl BellVault {
 
         if per_tx_limit <= 0 || window_limit <= 0 || window_ledgers == 0 {
             return Err(VaultError::InvalidAmount);
+        }
+        if per_tx_limit > window_limit {
+            return Err(VaultError::InvalidPolicyBounds);
         }
         if env.storage().persistent().has(&DataKey::Agent(agent_id)) {
             return Err(VaultError::AgentAlreadyExists);
@@ -145,9 +170,12 @@ impl BellVault {
             .unwrap_or_else(|| Vec::new(&env));
         ids.push_back(agent_id);
         env.storage().instance().set(&DataKey::AgentIds, &ids);
+        bump_instance(&env);
 
-        env.events()
-            .publish((symbol_short!("agent_reg"), agent_id), (label, per_tx_limit, window_limit));
+        env.events().publish(
+            (symbol_short!("agent_reg"), agent_id),
+            (label, per_tx_limit, window_limit),
+        );
         Ok(policy)
     }
 
@@ -175,22 +203,28 @@ impl BellVault {
         let agent_id = vault_subaccount.id().ok_or(VaultError::MissingMuxId)?;
         let mut agent = load_agent(&env, agent_id)?;
 
+        let new_balance = agent.balance.checked_add(amount).ok_or(VaultError::Overflow)?;
+        let new_total_deposited = cfg
+            .total_deposited
+            .checked_add(amount)
+            .ok_or(VaultError::Overflow)?;
+
+        // Effects before interaction
+        agent.balance = new_balance;
+        cfg.total_deposited = new_total_deposited;
+        save_agent(&env, &agent);
+        save_config(&env, &cfg);
+
         // Pull SEP-41 tokens from depositor into this vault contract
         let token_client = token::Client::new(&env, &cfg.token);
         token_client.transfer(&from, &env.current_contract_address(), &amount);
 
-        agent.balance += amount;
-        cfg.total_deposited += amount;
-
-        save_agent(&env, &agent);
-        save_config(&env, &cfg);
-
         let mux_strkey = vault_subaccount.to_strkey();
         env.events().publish(
             (symbol_short!("dep_mux"), agent_id),
-            (from, mux_strkey, amount, agent.balance),
+            (from, mux_strkey, amount, new_balance),
         );
-        Ok(agent.balance)
+        Ok(new_balance)
     }
 
     /// Executes an x402 micropayment from an AI agent's isolated muxed sub-account.
@@ -228,11 +262,9 @@ impl BellVault {
         if amount > agent.balance {
             return Err(VaultError::InsufficientAgentBalance);
         }
-        if env
-            .storage()
-            .persistent()
-            .has(&DataKey::Receipt(resource_hash.clone()))
-        {
+
+        let receipt_key = DataKey::Receipt(resource_hash.clone());
+        if env.storage().persistent().has(&receipt_key) {
             return Err(VaultError::InvoiceAlreadyPaid);
         }
 
@@ -242,24 +274,42 @@ impl BellVault {
             agent.window_start_ledger = current_ledger;
             agent.window_spent = 0;
         }
-        if agent.window_spent + amount > agent.window_limit {
+        let next_window_spent = agent
+            .window_spent
+            .checked_add(amount)
+            .ok_or(VaultError::Overflow)?;
+        if next_window_spent > agent.window_limit {
             return Err(VaultError::ExceedsWindowLimit);
         }
 
-        // Settle payment via SEP-41 token transfer
-        let token_client = token::Client::new(&env, &cfg.token);
-        token_client.transfer(&env.current_contract_address(), &recipient, &amount);
+        let next_balance = agent
+            .balance
+            .checked_sub(amount)
+            .ok_or(VaultError::InsufficientAgentBalance)?;
+        let next_agent_spent = agent
+            .total_spent
+            .checked_add(amount)
+            .ok_or(VaultError::Overflow)?;
+        let next_cfg_spent = cfg
+            .total_spent
+            .checked_add(amount)
+            .ok_or(VaultError::Overflow)?;
+        let next_payment_count = cfg
+            .payment_count
+            .checked_add(1)
+            .ok_or(VaultError::Overflow)?;
 
-        agent.balance -= amount;
-        agent.window_spent += amount;
-        agent.total_spent += amount;
-        agent.tx_count += 1;
+        // Effects before external token transfer
+        agent.balance = next_balance;
+        agent.window_spent = next_window_spent;
+        agent.total_spent = next_agent_spent;
+        agent.tx_count = agent.tx_count.saturating_add(1);
 
-        cfg.total_spent += amount;
-        cfg.payment_count += 1;
+        cfg.total_spent = next_cfg_spent;
+        cfg.payment_count = next_payment_count;
 
         let receipt = PaymentReceipt {
-            payment_id: cfg.payment_count,
+            payment_id: next_payment_count,
             agent_id,
             recipient: recipient.clone(),
             amount,
@@ -269,9 +319,12 @@ impl BellVault {
 
         save_agent(&env, &agent);
         save_config(&env, &cfg);
-        env.storage()
-            .persistent()
-            .set(&DataKey::Receipt(resource_hash.clone()), &receipt);
+        env.storage().persistent().set(&receipt_key, &receipt);
+        env.storage().persistent().extend_ttl(
+            &receipt_key,
+            PERSISTENT_LIFETIME_THRESHOLD,
+            PERSISTENT_BUMP_AMOUNT,
+        );
 
         let mut recent: Vec<PaymentReceipt> = env
             .storage()
@@ -285,6 +338,10 @@ impl BellVault {
         env.storage()
             .instance()
             .set(&DataKey::RecentReceipts, &recent);
+
+        // Settle payment via SEP-41 token transfer
+        let token_client = token::Client::new(&env, &cfg.token);
+        token_client.transfer(&env.current_contract_address(), &recipient, &amount);
 
         env.events().publish(
             (symbol_short!("x402_pay"), agent_id),
@@ -313,7 +370,7 @@ impl BellVault {
 
         verify_pq_sig(&env, &cfg.pq_pubkey, &msg, &signature);
 
-        cfg.pq_nonce += 1;
+        cfg.pq_nonce = cfg.pq_nonce.checked_add(1).ok_or(VaultError::Overflow)?;
         cfg.frozen = frozen;
         save_config(&env, &cfg);
 
@@ -335,6 +392,9 @@ impl BellVault {
         if per_tx_limit <= 0 || window_limit <= 0 {
             return Err(VaultError::InvalidAmount);
         }
+        if per_tx_limit > window_limit {
+            return Err(VaultError::InvalidPolicyBounds);
+        }
         let mut cfg = load_config(&env)?;
         if nonce != cfg.pq_nonce {
             return Err(VaultError::InvalidNonce);
@@ -349,7 +409,7 @@ impl BellVault {
 
         verify_pq_sig(&env, &cfg.pq_pubkey, &msg, &signature);
 
-        cfg.pq_nonce += 1;
+        cfg.pq_nonce = cfg.pq_nonce.checked_add(1).ok_or(VaultError::Overflow)?;
         agent.per_tx_limit = per_tx_limit;
         agent.window_limit = window_limit;
         agent.active = active;
@@ -393,20 +453,50 @@ impl BellVault {
 
         verify_pq_sig(&env, &cfg.pq_pubkey, &msg, &signature);
 
-        let token_client = token::Client::new(&env, &cfg.token);
-        token_client.transfer(&env.current_contract_address(), &to, &amount);
+        let next_balance = agent
+            .balance
+            .checked_sub(amount)
+            .ok_or(VaultError::InsufficientAgentBalance)?;
+        cfg.pq_nonce = cfg.pq_nonce.checked_add(1).ok_or(VaultError::Overflow)?;
+        agent.balance = next_balance;
 
-        cfg.pq_nonce += 1;
-        agent.balance -= amount;
-
+        // Effects before interaction
         save_config(&env, &cfg);
         save_agent(&env, &agent);
 
+        let token_client = token::Client::new(&env, &cfg.token);
+        token_client.transfer(&env.current_contract_address(), &to, &amount);
+
         env.events().publish(
             (symbol_short!("pq_wdraw"), agent_id),
-            (to, amount, agent.balance, cfg.pq_nonce),
+            (to, amount, next_balance, cfg.pq_nonce),
         );
-        Ok(agent.balance)
+        Ok(next_balance)
+    }
+
+    /// CAP-0087: Rotates the vault's ML-DSA-65 governance public key, authorized by the current PQ key.
+    pub fn pq_rotate_key(
+        env: Env,
+        new_pq_pubkey: BytesN<1952>,
+        nonce: u64,
+        signature: BytesN<3309>,
+    ) -> Result<u64, VaultError> {
+        let mut cfg = load_config(&env)?;
+        if nonce != cfg.pq_nonce {
+            return Err(VaultError::InvalidNonce);
+        }
+
+        let mut msg = build_pq_prefix(&env, b"ROTATE", nonce);
+        msg.append(&Bytes::from(new_pq_pubkey.clone()));
+
+        verify_pq_sig(&env, &cfg.pq_pubkey, &msg, &signature);
+
+        cfg.pq_nonce = cfg.pq_nonce.checked_add(1).ok_or(VaultError::Overflow)?;
+        cfg.pq_pubkey = new_pq_pubkey;
+        save_config(&env, &cfg);
+
+        env.events().publish((symbol_short!("pq_rot"),), (cfg.pq_nonce,));
+        Ok(cfg.pq_nonce)
     }
 
     /// Read-only helper to verify an arbitrary ML-DSA-65 signature against the vault's PQ key.
@@ -432,6 +522,7 @@ impl BellVault {
 
     /// Returns all registered agent mux IDs.
     pub fn list_agent_ids(env: Env) -> Vec<u64> {
+        bump_instance(&env);
         env.storage()
             .instance()
             .get(&DataKey::AgentIds)
@@ -440,13 +531,21 @@ impl BellVault {
 
     /// Looks up a verified x402 payment receipt by its SHA-256 resource/invoice hash.
     pub fn get_receipt(env: Env, resource_hash: BytesN<32>) -> Option<PaymentReceipt> {
-        env.storage()
-            .persistent()
-            .get(&DataKey::Receipt(resource_hash))
+        let key = DataKey::Receipt(resource_hash);
+        let res = env.storage().persistent().get(&key);
+        if res.is_some() {
+            env.storage().persistent().extend_ttl(
+                &key,
+                PERSISTENT_LIFETIME_THRESHOLD,
+                PERSISTENT_BUMP_AMOUNT,
+            );
+        }
+        res
     }
 
     /// Returns up to the 25 most recent x402 payment receipts.
     pub fn get_recent_receipts(env: Env) -> Vec<PaymentReceipt> {
+        bump_instance(&env);
         env.storage()
             .instance()
             .get(&DataKey::RecentReceipts)
