@@ -29,7 +29,7 @@ BellVault lets teams deploy autonomous AI agents that pay for APIs and compute o
 | Muxed Deposit: 35 XLM → Agent #102 (`W...`) | CAP-0084 | `#6267444` | [`ddf33602...6df7b87a26`](https://stellar.expert/explorer/testnet/tx/ddf3360275cbcedb5999a742689f5bf57ce5f64c24c4d5dff4fa8c6df7b87a26) |
 | Muxed Deposit: 60 XLM → Agent #103 (`W...`) | CAP-0084 | `#6267446` | [`32affea2...9dce86a9c`](https://stellar.expert/explorer/testnet/tx/32affea26cbb7ef2a44e9fad83fe435638ea5f28292c302526669a39dce86a9c) |
 | Live x402 Micropayment #1 (1.5 XLM) | x402 + Policy Caps | `#6267447` | [`96bbabb3...9af232560`](https://stellar.expert/explorer/testnet/tx/96bbabb3f92e8a642341a807403c2425e706946c651b601e277fed99af232560) |
-| Live x402 Micropayment #5 (UI E2E, 1.5 XLM) | x402 + HTTP 402→200 | `#6267475` | [`2f96f8...9567`](https://stellar.expert/explorer/testnet/tx/2f96f8) *(see live ledger in `verify:readonly`)* |
+| Live x402 Micropayment (UI E2E, 1.5 XLM) | x402 + HTTP 402→200 | `#6267719` | [`6cdb6993...007c758cf`](https://stellar.expert/explorer/testnet/tx/6cdb69939ea580e41487dce9849c647086154a767a4406e43cce78a007c758cf) |
 | **Post-Quantum Emergency Freeze (nonce 0)** | **CAP-0087 `ml_dsa_65_verify`** | `#6267448` | [`6f08755c...928672c0`](https://stellar.expert/explorer/testnet/tx/6f08755c34073a0e35e056f7b5861bc2b54e526e4b4afabeddeacf6f928672c0) |
 | **Post-Quantum Vault Unfreeze (nonce 1)** | **CAP-0087 `ml_dsa_65_verify`** | `#6267449` | [`eb7b9f00...6235b8a2`](https://stellar.expert/explorer/testnet/tx/eb7b9f00f1a4c5fbdc9c949f35c78552c9a6823aaf681164a87841506235b8a2) |
 

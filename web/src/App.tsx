@@ -2,18 +2,24 @@ import { useCallback, useEffect, useState } from 'react';
 import {
   Activity,
   ArrowDownToLine,
+  ArrowRight,
+  ArrowUpRight,
+  Check,
   CheckCircle2,
+  ChevronDown,
+  ChevronRight,
   Copy,
-  ExternalLink,
   KeyRound,
+  LayoutDashboard,
   Lock,
+  Menu,
   Plus,
   RefreshCw,
   ShieldAlert,
   ShieldCheck,
   SlidersHorizontal,
-  Terminal,
-  Unlock,
+  Users,
+  X,
   Zap,
 } from 'lucide-react';
 
@@ -89,11 +95,19 @@ interface VaultState {
   liveLog: LiveLogEntry[];
 }
 
-type WorkbenchTab = 'x402' | 'attacks' | 'quantum';
+type NavPage = 'overview' | 'accounts' | 'payments' | 'security' | 'ledger';
 
-const AGENT_COLORS = ['#4da3ff', '#30d158', '#ffd60a', '#bf5af2', '#ff9f0a'];
+const FRIENDLY_NAMES: Record<string, string> = {
+  RESEARCH: 'Research Agent',
+  DATA_API: 'Market Data Agent',
+  COMPUTE: 'Compute Agent',
+};
 
-function shortAddr(addr: string, head = 7, tail = 5) {
+function agentDisplayName(label: string) {
+  return FRIENDLY_NAMES[label] || label.replace(/_/g, ' ');
+}
+
+function shortAddr(addr: string, head = 6, tail = 5) {
   if (!addr || addr.length <= head + tail + 3) return addr;
   return `${addr.slice(0, head)}...${addr.slice(-tail)}`;
 }
@@ -102,17 +116,20 @@ export default function App() {
   const [state, setState] = useState<VaultState | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [page, setPage] = useState<NavPage>('overview');
+  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+
   const [selectedAgentId, setSelectedAgentId] = useState<number>(101);
   const [selectedTier, setSelectedTier] = useState<'standard' | 'deep'>('standard');
-  const [activeTab, setActiveTab] = useState<WorkbenchTab>('x402');
   const [busyAction, setBusyAction] = useState<string | null>(null);
   const [copiedText, setCopiedText] = useState<string | null>(null);
+  const [showRawJson, setShowRawJson] = useState(false);
 
   const [x402Result, setX402Result] = useState<any>(null);
   const [attackResult, setAttackResult] = useState<any>(null);
   const [pqResult, setPqResult] = useState<any>(null);
 
-  // Policy Editor state (ML-DSA-65)
+  // Policy Editor state
   const [editingAgentId, setEditingAgentId] = useState<number | null>(null);
   const [policyPerTx, setPolicyPerTx] = useState<string>('5');
   const [policyWindow, setPolicyWindow] = useState<string>('20');
@@ -200,6 +217,11 @@ export default function App() {
     setTimeout(() => setCopiedText(null), 1500);
   };
 
+  const navigate = (next: NavPage) => {
+    setPage(next);
+    setMobileMenuOpen(false);
+  };
+
   const openPolicyEditor = (agent: AgentView) => {
     if (editingAgentId === agent.id) {
       setEditingAgentId(null);
@@ -226,10 +248,10 @@ export default function App() {
         }),
       });
       const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Policy update rejected by Soroban.');
+      if (!res.ok) throw new Error(data.error || 'Policy update failed.');
       setPqResult({
         ok: true,
-        customTitle: `ML-DSA-65 updated Agent #${agentId} limits on-chain`,
+        customTitle: `Updated Agent #${agentId} spending rules on-chain`,
         signatureBytes: 3309,
         nonce: data.nonce,
         tx: data.tx,
@@ -257,7 +279,7 @@ export default function App() {
         }),
       });
       const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Failed to register agent sub-account.');
+      if (!res.ok) throw new Error(data.error || 'Failed to register agent.');
       setShowNewAgent(false);
       setSelectedAgentId(data.agentId);
       await fetchState();
@@ -268,9 +290,11 @@ export default function App() {
     }
   };
 
-  const runX402Flow = async () => {
+  const runX402Flow = async (jumpToPayments = false) => {
+    if (jumpToPayments) setPage('payments');
     setBusyAction('x402');
     setX402Result(null);
+    setShowRawJson(false);
     try {
       const res = await fetch('/api/demo/x402-flow', {
         method: 'POST',
@@ -296,7 +320,7 @@ export default function App() {
         body: JSON.stringify({ agentId, amountXlm }),
       });
       const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Muxed deposit failed.');
+      if (!res.ok) throw new Error(data.error || 'Deposit failed.');
       await fetchState();
     } catch (err: any) {
       setError(err.message);
@@ -355,10 +379,10 @@ export default function App() {
         body: JSON.stringify({ agentId: selectedAgentId, amountXlm: 5 }),
       });
       const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Recovery withdrawal failed.');
+      if (!res.ok) throw new Error(data.error || 'Withdrawal failed.');
       setPqResult({
         ok: true,
-        customTitle: `ML-DSA-65 recovered 5 XLM from Agent #${selectedAgentId} to owner`,
+        customTitle: `Recovered 5.00 XLM from #${selectedAgentId} back to owner wallet`,
         signatureBytes: 3309,
         nonce: data.nonce,
         tx: data.tx,
@@ -372,539 +396,813 @@ export default function App() {
   };
 
   const selectedAgent = state?.agents.find((a) => a.id === selectedAgentId) || state?.agents[0];
-  const totalAgentBalance = state
+  const availableTreasury = state
     ? state.agents.reduce((sum, a) => sum + a.balanceXlm, 0)
     : 0;
-  const totalAllocationScale = Math.max(
-    1,
-    totalAgentBalance + (state?.config.totalSpentXlm || 0)
+  const maxChartScale = state
+    ? Math.max(
+        60,
+        Math.ceil(Math.max(...state.agents.map((a) => a.balanceXlm + a.totalSpentXlm)) / 20) * 20
+      )
+    : 60;
+
+  const navItems: { id: NavPage; label: string; icon: typeof LayoutDashboard }[] = [
+    { id: 'overview', label: 'Overview', icon: LayoutDashboard },
+    { id: 'accounts', label: 'Agent Accounts', icon: Users },
+    { id: 'payments', label: 'x402 Payments', icon: Zap },
+    { id: 'security', label: 'Security & Freeze', icon: ShieldCheck },
+    { id: 'ledger', label: 'On-Chain Ledger', icon: Activity },
+  ];
+
+  const brandMark = (
+    <div className="flex items-center gap-2.5">
+      <svg
+        width="24"
+        height="24"
+        viewBox="0 0 24 24"
+        fill="none"
+        aria-hidden="true"
+      >
+        <rect x="2" y="2" width="20" height="20" rx="5" fill="#141414" />
+        <rect x="6.5" y="7" width="11" height="10" rx="2" stroke="#FFFFFF" strokeWidth="1.6" />
+        <circle cx="12" cy="12" r="2" fill="#1D5FBF" />
+      </svg>
+      <span className="text-[15px] font-semibold tracking-tight text-[#0a0a0a]">BellVault</span>
+    </div>
   );
 
   return (
-    <div className="min-h-screen pb-16">
-      {/* Functional Layer: Apple Liquid Glass Floating Toolbar */}
-      <header className="glass-bar sticky top-0 z-30">
-        <div className="mx-auto flex max-w-6xl flex-wrap items-center justify-between gap-3 px-4 py-3 sm:px-6">
-          <div className="flex items-center gap-3">
-            <div
-              aria-hidden="true"
-              className="flex h-9 w-9 items-center justify-center rounded-xl bg-[var(--bg-elevated)] text-[var(--accent-text)]"
-            >
-              <ShieldCheck className="h-5 w-5" />
-            </div>
-            <div>
-              <div className="flex items-center gap-2">
-                <span className="font-display text-base font-bold text-white">BellVault</span>
-                <span className="whitespace-nowrap text-xs font-medium text-[var(--label-3)]">
-                  Stellar Protocol 30
-                </span>
-              </div>
-            </div>
-          </div>
-
-          <div className="flex flex-wrap items-center gap-2">
-            {state && (
-              <>
-                <a
-                  href={state.contractExplorerUrl}
-                  target="_blank"
-                  rel="noreferrer"
-                  aria-label="Inspect BellVault smart contract on Stellar Expert"
-                  className="font-hash inline-flex min-h-[36px] items-center gap-1.5 rounded-lg bg-[var(--bg-fill)] px-3 py-1.5 text-xs text-[var(--label-2)] hover:text-white"
-                >
-                  <span>{shortAddr(state.contractId, 6, 5)}</span>
-                  <ExternalLink className="h-3.5 w-3.5 text-[var(--accent-text)]" />
-                </a>
-
-                <span
-                  aria-live="polite"
-                  className={`inline-flex min-h-[36px] items-center gap-2 rounded-lg bg-[var(--bg-fill)] px-3 py-1.5 text-xs font-medium ${
-                    state.config.frozen ? 'text-[var(--red)]' : 'text-[var(--green)]'
-                  }`}
-                >
-                  <span
-                    className={`h-2 w-2 rounded-full ${
-                      state.config.frozen ? 'bg-[var(--red)]' : 'bg-[var(--green)]'
-                    }`}
-                  />
-                  {state.config.frozen ? 'Vault frozen' : 'Testnet live'}
-                </span>
-              </>
-            )}
-
-            <button
-              type="button"
-              onClick={fetchState}
-              disabled={loading || busyAction !== null}
-              aria-label="Sync live Stellar Testnet state"
-              className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg bg-[var(--bg-fill)] px-3 py-1.5 text-xs font-medium text-white hover:bg-[var(--bg-elevated)] disabled:opacity-40"
-            >
-              <RefreshCw className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`} />
-              Sync
-            </button>
-          </div>
+    <div className="bv-shell">
+      {/* Mobile Header */}
+      <header className="bv-mobile-bar">
+        {brandMark}
+        <div className="flex items-center gap-2">
+          {state && (
+            <span className={`bv-pill ${state.config.frozen ? 'neg' : 'pos'}`}>
+              {state.config.frozen ? 'Frozen' : 'Live'}
+            </span>
+          )}
+          <button
+            type="button"
+            aria-label={mobileMenuOpen ? 'Close menu' : 'Open navigation menu'}
+            onClick={() => setMobileMenuOpen((v) => !v)}
+            className="inline-flex h-9 w-9 items-center justify-center rounded-md border border-[var(--border)] bg-white text-[var(--text)]"
+          >
+            {mobileMenuOpen ? <X className="h-4 w-4" /> : <Menu className="h-4 w-4" />}
+          </button>
         </div>
       </header>
 
-      <main className="mx-auto max-w-6xl px-4 pt-6 sm:px-6">
-        {error && (
-          <div
-            role="alert"
-            className="mb-5 flex items-center justify-between rounded-xl border border-red-500/40 bg-[var(--bg-cell)] px-4 py-3 text-sm text-[var(--red)]"
-          >
-            <span>{error}</span>
-            <button
-              type="button"
-              onClick={() => setError(null)}
-              className="ml-4 text-xs font-medium text-white underline"
-            >
-              Dismiss
-            </button>
-          </div>
-        )}
-
-        {loading && !state ? (
-          <div className="grouped-card flex h-72 items-center justify-center text-sm text-[var(--label-2)]">
-            Connecting to Stellar Testnet...
-          </div>
-        ) : state ? (
-          <>
-            {state.staticFallback && (
-              <div className="grouped-card mb-5 px-4 py-3 text-sm text-[var(--amber)]">
-                Viewing verified Testnet snapshot. Run{' '}
-                <code className="font-hash text-white">npm run start:server</code> locally to send
-                live transactions.
-              </div>
-            )}
-
-            {/* Overview Card: Screen's Question + Type-First KPIs + Signature Allocation SVG */}
-            <section className="grouped-card mb-6 p-5 sm:p-6">
-              <div className="flex flex-col justify-between gap-6 lg:flex-row lg:items-end">
-                <div className="max-w-xl">
-                  <h1 className="font-display text-2xl font-bold text-white sm:text-[28px]">
-                    {state.config.frozen
-                      ? 'Emergency freeze active — all agent payments halted'
-                      : 'AI agent budgets protected on Stellar'}
-                  </h1>
-                  <p className="mt-2 text-sm text-[var(--label-2)]">
-                    Each agent gets an isolated sub-account with strict per-transaction and rolling
-                    spend limits, plus a post-quantum emergency kill switch verified on-chain.
-                  </p>
-                </div>
-
-                {/* Type-first KPI row (Apple/taste-skill: no icon tiles, crisp tabular numerals) */}
-                <dl className="grid shrink-0 grid-cols-2 gap-x-6 gap-y-4 sm:grid-cols-4 lg:border-l lg:border-[var(--separator)] lg:pl-6">
-                  <div>
-                    <dt className="text-xs text-[var(--label-3)]">Deposited</dt>
-                    <dd className="font-display tabular-nums mt-1 whitespace-nowrap text-xl font-bold text-white">
-                      {state.config.totalDepositedXlm.toFixed(1)} XLM
-                    </dd>
-                  </div>
-                  <div>
-                    <dt className="text-xs text-[var(--label-3)]">x402 settled</dt>
-                    <dd className="font-display tabular-nums mt-1 whitespace-nowrap text-xl font-bold text-[var(--green)]">
-                      {state.config.totalSpentXlm.toFixed(1)} XLM
-                    </dd>
-                  </div>
-                  <div>
-                    <dt className="text-xs text-[var(--label-3)]">Active agents</dt>
-                    <dd className="font-display tabular-nums mt-1 whitespace-nowrap text-xl font-bold text-white">
-                      {state.agents.filter((a) => a.active).length} / {state.agents.length}
-                    </dd>
-                  </div>
-                  <div>
-                    <dt className="text-xs text-[var(--label-3)]">PQ nonce</dt>
-                    <dd className="font-display tabular-nums mt-1 whitespace-nowrap text-xl font-bold text-[var(--accent-text)]">
-                      #{state.config.pqNonce}
-                    </dd>
-                  </div>
-                </dl>
-              </div>
-
-              {/* Signature Treasury Allocation SVG Bar */}
-              <div className="mt-6 border-t border-[var(--separator)] pt-4">
-                <div className="mb-2 flex flex-wrap items-center justify-between gap-2 text-xs">
-                  <span className="font-medium text-[var(--label-2)]">
-                    Treasury budget allocation ({totalAgentBalance.toFixed(1)} XLM available across{' '}
-                    {state.agents.length} CAP-0084 sub-accounts)
-                  </span>
-                  <div className="flex flex-wrap items-center gap-4">
-                    {state.agents.map((a, idx) => (
-                      <span key={a.id} className="inline-flex items-center gap-1.5 text-[var(--label-2)]">
-                        <span
-                          className="h-2.5 w-2.5 rounded-sm"
-                          style={{ backgroundColor: AGENT_COLORS[idx % AGENT_COLORS.length] }}
-                        />
-                        <span>
-                          #{a.id} {a.label} ({a.balanceXlm.toFixed(1)} XLM)
-                        </span>
-                      </span>
-                    ))}
-                    <span className="inline-flex items-center gap-1.5 text-[var(--label-3)]">
-                      <span className="h-2.5 w-2.5 rounded-sm bg-[#3a3a3c]" />
-                      <span>Spent ({state.config.totalSpentXlm.toFixed(1)} XLM)</span>
-                    </span>
-                  </div>
-                </div>
-
-                <svg
-                  role="img"
-                  aria-label="Treasury allocation bar showing agent balances and x402 spent share"
-                  viewBox="0 0 1000 14"
-                  preserveAspectRatio="none"
-                  className="h-3.5 w-full overflow-hidden rounded-full bg-[#2c2c2e]"
+      {/* Mobile Full-Screen Nav Sheet */}
+      {mobileMenuOpen && (
+        <div className="fixed inset-0 top-[52px] z-40 bg-[var(--ground)] p-4">
+          <nav aria-label="Mobile navigation" className="space-y-1">
+            {navItems.map((item) => {
+              const Icon = item.icon;
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  aria-current={page === item.id ? 'page' : undefined}
+                  onClick={() => navigate(item.id)}
+                  className="bv-nav-item"
                 >
-                  {(() => {
-                    let x = 0;
-                    const rects = state.agents.map((a, idx) => {
-                      const w = (a.balanceXlm / totalAllocationScale) * 1000;
-                      const node = (
-                        <rect
-                          key={a.id}
-                          x={x}
-                          y={0}
-                          width={Math.max(0, w)}
-                          height={14}
-                          fill={AGENT_COLORS[idx % AGENT_COLORS.length]}
-                        />
-                      );
-                      x += w;
-                      return node;
-                    });
-                    const spentW = (state.config.totalSpentXlm / totalAllocationScale) * 1000;
-                    rects.push(
-                      <rect key="spent" x={x} y={0} width={Math.max(0, spentW)} height={14} fill="#3a3a3c" />
-                    );
-                    return rects;
-                  })()}
-                </svg>
+                  <Icon className="h-4 w-4" strokeWidth={1.6} />
+                  <span>{item.label}</span>
+                </button>
+              );
+            })}
+          </nav>
+        </div>
+      )}
+
+      {/* Desktop Fixed Sidebar */}
+      <aside className="bv-sidebar">
+        <div className="mb-6 flex items-center justify-between px-2">{brandMark}</div>
+
+        <nav aria-label="Primary navigation" className="space-y-1">
+          {navItems.map((item) => {
+            const Icon = item.icon;
+            return (
+              <button
+                key={item.id}
+                type="button"
+                aria-current={page === item.id ? 'page' : undefined}
+                onClick={() => navigate(item.id)}
+                className="bv-nav-item"
+              >
+                <Icon className="h-4 w-4 shrink-0" strokeWidth={1.6} />
+                <span>{item.label}</span>
+              </button>
+            );
+          })}
+        </nav>
+
+        <div className="mt-auto space-y-3 border-t border-[var(--border)] pt-4">
+          {state && (
+            <div className="px-2">
+              <div className="flex items-center justify-between text-xs">
+                <span className="text-[var(--muted)]">Network</span>
+                <span className={`bv-pill ${state.config.frozen ? 'neg' : 'pos'}`}>
+                  {state.config.frozen ? 'Frozen' : 'Stellar Testnet'}
+                </span>
               </div>
-            </section>
+              <a
+                href={state.contractExplorerUrl}
+                target="_blank"
+                rel="noreferrer"
+                className="font-mono-num mt-2 flex items-center justify-between text-xs text-[var(--muted)] hover:text-[var(--text)]"
+              >
+                <span>{shortAddr(state.contractId, 6, 5)}</span>
+                <ArrowUpRight className="h-3.5 w-3.5" />
+              </a>
+            </div>
+          )}
 
-            {/* Primary 2-Column Workspace */}
-            <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
-              {/* LEFT 6 COLS: Apple Grouped List of Virtual Agent Sub-Accounts */}
-              <section className="grouped-card min-w-0 overflow-hidden lg:col-span-6">
-                <div className="flex flex-wrap items-center justify-between gap-3 px-5 py-4">
-                  <div>
-                    <h2 className="font-display text-base font-semibold text-white">
-                      Virtual Agent Accounts
-                    </h2>
-                    <p className="text-xs text-[var(--label-3)]">
-                      Select an account to test x402 payments or guardrails
-                    </p>
-                  </div>
+          <button
+            type="button"
+            onClick={fetchState}
+            disabled={loading || busyAction !== null}
+            className="bv-btn-secondary w-full justify-center"
+          >
+            <RefreshCw className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`} />
+            <span>Refresh Testnet</span>
+          </button>
+        </div>
+      </aside>
 
-                  <button
-                    type="button"
-                    disabled={!state.interactiveDemoReady || busyAction !== null}
-                    onClick={() => setShowNewAgent((v) => !v)}
-                    className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg bg-[var(--bg-fill)] px-3 py-1.5 text-xs font-medium text-[var(--accent-text)] hover:bg-[var(--bg-elevated)] disabled:opacity-40"
-                  >
-                    <Plus className="h-4 w-4" />
-                    New agent
-                  </button>
+      {/* Fluid Main Canvas */}
+      <main className="min-w-0 px-4 py-6 sm:px-8 sm:py-8">
+        <div className="mx-auto max-w-[1100px]">
+          {error && (
+            <div
+              role="alert"
+              className="mb-5 flex items-center justify-between rounded-md border border-[#f5c2c7] bg-[var(--pill-neg-bg)] px-4 py-3 text-sm text-[var(--pill-neg-ink)]"
+            >
+              <span>{error}</span>
+              <button
+                type="button"
+                onClick={() => setError(null)}
+                className="ml-4 text-xs font-medium underline"
+              >
+                Dismiss
+              </button>
+            </div>
+          )}
+
+          {loading && !state ? (
+            <div className="bv-panel flex h-72 items-center justify-center text-sm text-[var(--muted)]">
+              Loading live balances from Stellar Testnet...
+            </div>
+          ) : state ? (
+            <>
+              {state.staticFallback && (
+                <div className="mb-5 rounded-md border border-[#fde68a] bg-[var(--pill-warn-bg)] px-4 py-2.5 text-xs text-[var(--pill-warn-ink)]">
+                  Read-only snapshot mode. Run{' '}
+                  <code className="font-mono-num font-medium">npm run start:server</code> locally to
+                  execute live Testnet transactions.
                 </div>
+              )}
 
-                {showNewAgent && (
-                  <div className="grouped-row bg-[var(--bg-elevated)]/40 px-5 py-4 text-xs">
-                    <div className="mb-3 font-medium text-white">
-                      Create new CAP-0084 sub-account on Stellar Testnet
+              {/* ======================= OVERVIEW PAGE ======================= */}
+              {page === 'overview' && (
+                <div className="space-y-4">
+                  {/* Title Row + Single Primary Action */}
+                  <div className="flex flex-wrap items-end justify-between gap-4 pb-1">
+                    <div>
+                      <h1 className="text-2xl font-semibold tracking-tight text-[var(--text)]">
+                        Treasury Overview
+                      </h1>
+                      <p className="mt-1 text-sm text-[var(--muted)]">
+                        {state.config.frozen
+                          ? 'Emergency freeze is active. All agent spending is halted on-chain.'
+                          : 'AI agent spending is protected by on-chain caps and a post-quantum kill switch.'}
+                      </p>
                     </div>
-                    <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
-                      <label className="block">
-                        <span className="text-[var(--label-3)]">Label</span>
-                        <input
-                          value={newLabel}
-                          onChange={(e) => setNewLabel(e.target.value)}
-                          className="mt-1 min-h-[36px] w-full rounded-lg border border-[var(--separator)] bg-black px-2.5 py-1.5 text-sm text-white"
-                        />
-                      </label>
-                      <label className="block">
-                        <span className="text-[var(--label-3)]">Per-tx XLM</span>
-                        <input
-                          type="number"
-                          value={newPerTx}
-                          onChange={(e) => setNewPerTx(e.target.value)}
-                          className="mt-1 min-h-[36px] w-full rounded-lg border border-[var(--separator)] bg-black px-2.5 py-1.5 text-sm text-white"
-                        />
-                      </label>
-                      <label className="block">
-                        <span className="text-[var(--label-3)]">Window XLM</span>
-                        <input
-                          type="number"
-                          value={newWindow}
-                          onChange={(e) => setNewWindow(e.target.value)}
-                          className="mt-1 min-h-[36px] w-full rounded-lg border border-[var(--separator)] bg-black px-2.5 py-1.5 text-sm text-white"
-                        />
-                      </label>
-                      <label className="block">
-                        <span className="text-[var(--label-3)]">Deposit XLM</span>
-                        <input
-                          type="number"
-                          value={newDeposit}
-                          onChange={(e) => setNewDeposit(e.target.value)}
-                          className="mt-1 min-h-[36px] w-full rounded-lg border border-[var(--separator)] bg-black px-2.5 py-1.5 text-sm text-white"
-                        />
-                      </label>
-                    </div>
-                    <div className="mt-3 flex justify-end gap-2">
+
+                    <div className="flex flex-wrap items-center gap-2">
                       <button
                         type="button"
-                        onClick={() => setShowNewAgent(false)}
-                        className="min-h-[36px] rounded-lg px-3 py-1.5 text-xs text-[var(--label-2)] hover:text-white"
+                        disabled={!state.interactiveDemoReady || busyAction !== null}
+                        onClick={() => runPqFreeze(!state.config.frozen, false)}
+                        className="bv-btn-secondary"
                       >
-                        Cancel
+                        {state.config.frozen ? (
+                          <>
+                            <ShieldCheck className="h-3.5 w-3.5" />
+                            <span>{busyAction === 'pq-freeze' ? 'Signing...' : 'Unfreeze Vault'}</span>
+                          </>
+                        ) : (
+                          <>
+                            <Lock className="h-3.5 w-3.5" />
+                            <span>{busyAction === 'pq-freeze' ? 'Signing...' : 'Freeze Vault'}</span>
+                          </>
+                        )}
                       </button>
+
                       <button
                         type="button"
-                        onClick={createAgent}
-                        disabled={busyAction !== null}
-                        className="min-h-[36px] rounded-lg bg-[var(--accent-fill)] px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-[var(--accent-fill-hover)] disabled:opacity-50"
+                        disabled={!state.interactiveDemoReady || busyAction !== null}
+                        onClick={() => runX402Flow(true)}
+                        className="bv-btn-primary"
                       >
-                        {busyAction === 'create-agent' ? 'Deploying...' : 'Create & Fund'}
+                        <Zap className="h-3.5 w-3.5" />
+                        <span>Pay via x402</span>
                       </button>
                     </div>
                   </div>
-                )}
 
-                <div>
-                  {state.agents.map((agent, idx) => {
-                    const isSelected = agent.id === selectedAgent?.id;
-                    const pct = Math.min(
-                      100,
-                      Math.round(
-                        (agent.windowSpentXlm / Math.max(0.001, agent.windowLimitXlm)) * 100
-                      )
-                    );
-                    const isEditing = editingAgentId === agent.id;
-                    const dotColor = AGENT_COLORS[idx % AGENT_COLORS.length];
+                  {/* Unified Divided 4-Column KPI Strip */}
+                  <dl className="bv-kpis m-0">
+                    <div className="bv-kpi">
+                      <dt className="text-xs font-medium text-[var(--muted)]">Available Treasury</dt>
+                      <dd className="kpi-val m-0 mt-1.5 text-[28px] font-bold leading-tight text-[var(--text)]">
+                        {availableTreasury.toFixed(2)}{' '}
+                        <span className="text-sm font-normal text-[var(--muted)]">XLM</span>
+                      </dd>
+                    </div>
+                    <div className="bv-kpi">
+                      <dt className="text-xs font-medium text-[var(--muted)]">Total Deposited</dt>
+                      <dd className="kpi-val m-0 mt-1.5 text-[28px] font-bold leading-tight text-[var(--text)]">
+                        {state.config.totalDepositedXlm.toFixed(2)}{' '}
+                        <span className="text-sm font-normal text-[var(--muted)]">XLM</span>
+                      </dd>
+                    </div>
+                    <div className="bv-kpi">
+                      <dt className="text-xs font-medium text-[var(--muted)]">Settled via x402</dt>
+                      <dd className="kpi-val m-0 mt-1.5 text-[28px] font-bold leading-tight text-[var(--text)]">
+                        {state.config.totalSpentXlm.toFixed(2)}{' '}
+                        <span className="text-sm font-normal text-[var(--muted)]">XLM</span>
+                      </dd>
+                    </div>
+                    <div className="bv-kpi">
+                      <dt className="text-xs font-medium text-[var(--muted)]">Verified Calls</dt>
+                      <dd className="kpi-val m-0 mt-1.5 flex items-center gap-2 text-[28px] font-bold leading-tight text-[var(--text)]">
+                        <span>{state.config.paymentCount}</span>
+                        <span className={`bv-pill ${state.config.frozen ? 'neg' : 'pos'}`}>
+                          {state.config.frozen ? 'Frozen' : 'Protected'}
+                        </span>
+                      </dd>
+                    </div>
+                  </dl>
 
-                    return (
-                      <div
-                        key={agent.id}
-                        className={`grouped-row px-5 py-4 transition-colors ${
-                          isSelected ? 'bg-white/[0.04]' : 'hover:bg-white/[0.02]'
-                        }`}
-                      >
-                        <div className="flex flex-wrap items-start justify-between gap-3">
-                          <button
-                            type="button"
-                            onClick={() => setSelectedAgentId(agent.id)}
-                            className="flex-1 text-left"
-                          >
-                            <div className="flex flex-wrap items-center gap-2">
-                              <span
-                                className="h-2.5 w-2.5 rounded-full"
-                                style={{ backgroundColor: dotColor }}
-                              />
-                              <span className="font-display text-base font-semibold text-white">
-                                #{agent.id} {agent.label}
-                              </span>
-                              <span
-                                className={`text-xs font-medium ${
-                                  agent.active ? 'text-[var(--green)]' : 'text-[var(--red)]'
-                                }`}
+                  {/* Balanced 12-Col Row: 8-Col Chart | 4-Col Virtual Accounts */}
+                  <div className="grid grid-cols-1 items-stretch gap-4 lg:grid-cols-12">
+                    {/* Real Y-Scaled SVG Bar Chart (Achromatic Ledger Rule: #1D5FBF data hue) */}
+                    <section className="bv-panel flex flex-col justify-between p-5 lg:col-span-8">
+                      <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
+                        <div>
+                          <h2 className="text-base font-semibold text-[var(--text)]">
+                            Agent Budgets &amp; Spend
+                          </h2>
+                          <p className="text-xs text-[var(--muted)]">
+                            Remaining allocation vs. settled API spend per sub-account
+                          </p>
+                        </div>
+
+                        <div className="flex items-center gap-4 text-xs text-[var(--muted)]">
+                          <span className="inline-flex items-center gap-1.5">
+                            <span className="h-2.5 w-2.5 rounded-xs bg-[#1d5fbf]" />
+                            <span>Available</span>
+                          </span>
+                          <span className="inline-flex items-center gap-1.5">
+                            <span className="h-2.5 w-2.5 rounded-xs bg-[#141414]" />
+                            <span>Spent</span>
+                          </span>
+                        </div>
+                      </div>
+
+                      <div className="w-full">
+                        <svg
+                          viewBox="0 0 640 226"
+                          role="img"
+                          aria-label="Bar chart of available balance and spent XLM per agent with Y-axis scale"
+                          className="h-auto w-full"
+                        >
+                          {/* Y-Axis gridlines & labels */}
+                          {[0, 0.25, 0.5, 0.75, 1].map((t) => {
+                            const y = 175 - t * 145;
+                            const val = Math.round(t * maxChartScale);
+                            return (
+                              <g key={t}>
+                                <line
+                                  x1="48"
+                                  y1={y}
+                                  x2="624"
+                                  y2={y}
+                                  stroke="#eef0f4"
+                                  strokeWidth="1"
+                                />
+                                <text
+                                  x="40"
+                                  y={y + 4}
+                                  textAnchor="end"
+                                  fontSize="12"
+                                  fill="#5b616e"
+                                  className="num"
+                                >
+                                  {val}
+                                </text>
+                              </g>
+                            );
+                          })}
+                          <text x="12" y="18" fontSize="12" fill="#5b616e">
+                            XLM
+                          </text>
+
+                          {/* Bars per Agent */}
+                          {state.agents.map((agent, i) => {
+                            const count = state.agents.length;
+                            const plotW = 556;
+                            const groupW = plotW / Math.max(1, count);
+                            const cx = 60 + groupW * i + groupW / 2;
+                            const barW = Math.min(44, groupW * 0.26);
+
+                            const availH = Math.max(
+                              2,
+                              (agent.balanceXlm / maxChartScale) * 145
+                            );
+                            const hasSpent = agent.totalSpentXlm > 0;
+                            const spentH = hasSpent
+                              ? Math.max(4, (agent.totalSpentXlm / maxChartScale) * 145)
+                              : 2;
+
+                            return (
+                              <g
+                                key={agent.id}
+                                role="button"
+                                tabIndex={0}
+                                aria-label={`Inspect ${agentDisplayName(agent.label)}: ${agent.balanceXlm.toFixed(1)} XLM available, ${agent.totalSpentXlm.toFixed(1)} XLM spent`}
+                                onClick={() => {
+                                  setSelectedAgentId(agent.id);
+                                  navigate('accounts');
+                                }}
+                                onKeyDown={(e) => {
+                                  if (e.key === 'Enter' || e.key === ' ') {
+                                    e.preventDefault();
+                                    setSelectedAgentId(agent.id);
+                                    navigate('accounts');
+                                  }
+                                }}
+                                style={{ cursor: 'pointer' }}
                               >
+                                <title>
+                                  {agentDisplayName(agent.label)} — Available:{' '}
+                                  {agent.balanceXlm.toFixed(2)} XLM | Spent:{' '}
+                                  {agent.totalSpentXlm.toFixed(2)} XLM
+                                </title>
+                                <rect
+                                  x={cx - barW - 3}
+                                  y={175 - availH}
+                                  width={barW}
+                                  height={availH}
+                                  rx="3"
+                                  fill="#1d5fbf"
+                                />
+                                <rect
+                                  x={cx + 3}
+                                  y={175 - spentH}
+                                  width={barW}
+                                  height={spentH}
+                                  rx={hasSpent ? '3' : '1'}
+                                  fill={hasSpent ? '#141414' : '#e2e5ec'}
+                                />
+                                <text
+                                  x={cx}
+                                  y="198"
+                                  textAnchor="middle"
+                                  fontSize="13"
+                                  fontWeight="500"
+                                  fill="#0a0a0a"
+                                >
+                                  {agentDisplayName(agent.label)}
+                                </text>
+                                <text
+                                  x={cx}
+                                  y="215"
+                                  textAnchor="middle"
+                                  fontSize="12"
+                                  fill="#5b616e"
+                                  className="num"
+                                >
+                                  {agent.balanceXlm.toFixed(1)} XLM left
+                                </text>
+                              </g>
+                            );
+                          })}
+                        </svg>
+                      </div>
+                    </section>
+
+                    {/* Pinned Right Column: Virtual Accounts Tree */}
+                    <aside className="bv-panel flex flex-col overflow-hidden lg:col-span-4">
+                      <div className="flex items-center justify-between border-b border-[var(--border)] px-5 py-3.5">
+                        <h2 className="text-base font-semibold text-[var(--text)]">
+                          Virtual Accounts
+                        </h2>
+                        <span className="text-xs text-[var(--muted)]">
+                          {state.agents.length} total
+                        </span>
+                      </div>
+
+                      <div className="flex-1 divide-y divide-[var(--rule)]">
+                        {state.agents.map((agent) => (
+                          <div key={agent.id} className="px-5 py-3.5">
+                            <div className="flex items-baseline justify-between gap-2">
+                              <span className="font-medium text-[var(--text)]">
+                                {agentDisplayName(agent.label)}
+                              </span>
+                              <span className="num font-semibold text-[var(--text)]">
+                                {agent.balanceXlm.toFixed(2)} XLM
+                              </span>
+                            </div>
+                            <div className="mt-1 flex items-center justify-between text-xs text-[var(--muted)]">
+                              <span>
+                                Cap: {agent.perTxLimitXlm} XLM/tx ·{' '}
                                 {agent.active ? 'Active' : 'Paused'}
                               </span>
-                              {isSelected && (
-                                <span className="text-xs font-medium text-[var(--accent-text)]">
-                                  Selected
-                                </span>
-                              )}
-                            </div>
-
-                            <div className="mt-1.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-[var(--label-3)]">
-                              <span className="font-hash text-[var(--label-2)]">
-                                {shortAddr(agent.muxedAddress, 8, 6)}
-                              </span>
-                              <span aria-hidden="true">·</span>
-                              <span className="whitespace-nowrap">
-                                Max {agent.perTxLimitXlm} XLM/tx
+                              <span className="num">
+                                {agent.windowSpentXlm.toFixed(1)}/{agent.windowLimitXlm} used
                               </span>
                             </div>
-                          </button>
-
-                          <div className="flex items-center gap-2">
-                            <div className="mr-1 text-right">
-                              <div className="font-display tabular-nums text-base font-bold text-white">
-                                {agent.balanceXlm.toFixed(2)} XLM
-                              </div>
-                              <div className="text-xs text-[var(--label-3)]">
-                                {agent.txCount} {agent.txCount === 1 ? 'payment' : 'payments'}
-                              </div>
-                            </div>
-
-                            <button
-                              type="button"
-                              aria-label={`Copy muxed address for Agent #${agent.id}`}
-                              onClick={() => copyValue(agent.muxedAddress)}
-                              className="inline-flex min-h-[38px] min-w-[38px] items-center justify-center rounded-lg bg-[var(--bg-fill)] text-[var(--label-2)] hover:bg-[var(--bg-elevated)] hover:text-white"
-                            >
-                              {copiedText === agent.muxedAddress ? (
-                                <CheckCircle2 className="h-4 w-4 text-[var(--green)]" />
-                              ) : (
-                                <Copy className="h-4 w-4" />
-                              )}
-                            </button>
-
-                            <button
-                              type="button"
-                              aria-label={`Edit spending limits for Agent #${agent.id}`}
-                              onClick={() => openPolicyEditor(agent)}
-                              disabled={!state.interactiveDemoReady || busyAction !== null}
-                              className="inline-flex min-h-[38px] min-w-[38px] items-center justify-center rounded-lg bg-[var(--bg-fill)] text-[var(--label-2)] hover:bg-[var(--bg-elevated)] hover:text-white disabled:opacity-40"
-                            >
-                              <SlidersHorizontal className="h-4 w-4" />
-                            </button>
-
-                            <button
-                              type="button"
-                              onClick={() => runMuxedDeposit(agent.id, 10)}
-                              disabled={!state.interactiveDemoReady || busyAction !== null}
-                              className="inline-flex min-h-[38px] items-center gap-1 rounded-lg bg-[var(--bg-fill)] px-3 py-1.5 text-xs font-medium text-white hover:bg-[var(--bg-elevated)] disabled:opacity-40"
-                            >
-                              <Plus className="h-3.5 w-3.5" />
-                              {busyAction === `deposit-${agent.id}` ? '...' : '10 XLM'}
-                            </button>
                           </div>
-                        </div>
-
-                        <div className="mt-3">
-                          <div className="mb-1 flex justify-between text-xs text-[var(--label-3)]">
-                            <span>
-                              Window budget: {agent.windowSpentXlm.toFixed(2)} /{' '}
-                              {agent.windowLimitXlm.toFixed(0)} XLM
-                            </span>
-                            <span>{agent.restrictRecipient ? 'Merchant locked' : 'Open scope'}</span>
-                          </div>
-                          <div className="h-1.5 w-full overflow-hidden rounded-full bg-[var(--bg-elevated)]">
-                            <div
-                              className="h-full rounded-full transition-all"
-                              style={{ width: `${pct}%`, backgroundColor: dotColor }}
-                            />
-                          </div>
-                        </div>
-
-                        {isEditing && (
-                          <div className="mt-4 rounded-xl border border-[var(--separator)] bg-black/60 p-4 text-xs">
-                            <div className="mb-3 flex items-center justify-between">
-                              <span className="font-medium text-white">
-                                Update limits via ML-DSA-65 signature
-                              </span>
-                              <label className="flex items-center gap-2 text-[var(--label-2)]">
-                                <input
-                                  type="checkbox"
-                                  checked={policyActive}
-                                  onChange={(e) => setPolicyActive(e.target.checked)}
-                                />
-                                Active
-                              </label>
-                            </div>
-                            <div className="grid grid-cols-2 gap-3">
-                              <label>
-                                <span className="text-[var(--label-3)]">Per-tx cap (XLM)</span>
-                                <input
-                                  type="number"
-                                  value={policyPerTx}
-                                  onChange={(e) => setPolicyPerTx(e.target.value)}
-                                  className="mt-1 min-h-[36px] w-full rounded-lg border border-[var(--separator)] bg-[var(--bg-cell)] px-2.5 py-1.5 text-sm text-white"
-                                />
-                              </label>
-                              <label>
-                                <span className="text-[var(--label-3)]">Window cap (XLM)</span>
-                                <input
-                                  type="number"
-                                  value={policyWindow}
-                                  onChange={(e) => setPolicyWindow(e.target.value)}
-                                  className="mt-1 min-h-[36px] w-full rounded-lg border border-[var(--separator)] bg-[var(--bg-cell)] px-2.5 py-1.5 text-sm text-white"
-                                />
-                              </label>
-                            </div>
-                            <div className="mt-3 flex justify-end gap-2">
-                              <button
-                                type="button"
-                                onClick={() => setEditingAgentId(null)}
-                                className="min-h-[36px] rounded-lg px-3 py-1.5 text-[var(--label-2)]"
-                              >
-                                Cancel
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => savePolicy(agent.id)}
-                                disabled={busyAction !== null}
-                                className="min-h-[36px] rounded-lg bg-[var(--accent-fill)] px-3.5 py-1.5 font-semibold text-white hover:bg-[var(--accent-fill-hover)] disabled:opacity-50"
-                              >
-                                {busyAction === `policy-${agent.id}`
-                                  ? 'Signing...'
-                                  : 'Sign & Save'}
-                              </button>
-                            </div>
-                          </div>
-                        )}
+                        ))}
                       </div>
-                    );
-                  })}
-                </div>
-              </section>
 
-              {/* RIGHT 6 COLS: Apple Segmented Workbench */}
-              <section className="grouped-card flex min-w-0 flex-col overflow-hidden p-5 sm:p-6 lg:col-span-6">
-                {/* Apple Segmented Control */}
-                <div
-                  role="tablist"
-                  aria-label="Vault operations"
-                  className="mb-5 grid grid-cols-3 rounded-xl bg-black p-1"
-                >
-                  {(
-                    [
-                      ['x402', 'Pay via x402'],
-                      ['attacks', 'Stress & Attacks'],
-                      ['quantum', 'Quantum Root'],
-                    ] as const
-                  ).map(([id, label]) => {
-                    const selected = activeTab === id;
-                    return (
-                      <button
-                        key={id}
-                        role="tab"
-                        aria-selected={selected}
-                        type="button"
-                        onClick={() => setActiveTab(id)}
-                        className={`min-h-[36px] rounded-lg px-3 py-1.5 text-xs font-semibold ${
-                          selected
-                            ? 'bg-[var(--bg-elevated)] text-white'
-                            : 'text-[var(--label-3)] hover:text-white'
-                        }`}
-                      >
-                        {label}
-                      </button>
-                    );
-                  })}
-                </div>
+                      <div className="border-t border-[var(--border)] bg-[var(--raised)] px-5 py-3">
+                        <button
+                          type="button"
+                          onClick={() => navigate('accounts')}
+                          className="inline-flex w-full items-center justify-between text-xs font-medium text-[var(--text)] hover:underline"
+                        >
+                          <span>Manage limits, fund, or add agents</span>
+                          <ArrowRight className="h-3.5 w-3.5" />
+                        </button>
+                      </div>
+                    </aside>
+                  </div>
 
-                {/* TAB 1: Live x402 Settlement */}
-                {activeTab === 'x402' && (
-                  <div className="flex flex-1 flex-col justify-between space-y-4">
-                    <div>
-                      <h2 className="font-display text-lg font-semibold text-white">
-                        Live x402 API Payment
+                  {/* Full-Width Recent Ledger Table */}
+                  <section className="bv-panel overflow-hidden">
+                    <div className="flex items-center justify-between border-b border-[var(--border)] px-5 py-3.5">
+                      <h2 className="text-base font-semibold text-[var(--text)]">
+                        Recent Ledger Activity
                       </h2>
-                      <p className="mt-1 text-sm text-[var(--label-2)]">
-                        Requests a paid API endpoint, receives HTTP 402, settles from Agent #
-                        {selectedAgent?.id ?? 101} on Stellar Testnet, and unlocks the data.
-                      </p>
+                      <button
+                        type="button"
+                        onClick={() => navigate('ledger')}
+                        className="inline-flex items-center gap-1 text-xs font-medium text-[var(--text)] hover:underline"
+                      >
+                        <span>View all</span>
+                        <ChevronRight className="h-3.5 w-3.5" />
+                      </button>
+                    </div>
 
-                      <div className="mt-4 flex flex-wrap items-center gap-3">
-                        <div className="inline-flex rounded-lg bg-black p-1 text-xs">
+                    <div className="bv-table-wrap hidden sm:block">
+                      <table className="bv-table">
+                        <thead>
+                          <tr>
+                            <th>Operation</th>
+                            <th>Status</th>
+                            <th className="n">Ledger</th>
+                            <th className="n">Proof</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {state.genesisTransactions.slice(-6).reverse().map((tx) => (
+                            <tr key={tx.txHash}>
+                              <td className="font-medium text-[var(--text)]">{tx.description}</td>
+                              <td>
+                                <span className="bv-pill pos">Settled</span>
+                              </td>
+                              <td className="n font-mono-num text-xs text-[var(--muted)]">
+                                #{tx.ledger}
+                              </td>
+                              <td className="n">
+                                <a
+                                  href={tx.explorerUrl}
+                                  target="_blank"
+                                  rel="noreferrer"
+                                  className="font-mono-num inline-flex items-center gap-1 text-xs text-[#1d5fbf] hover:underline"
+                                >
+                                  <span>{shortAddr(tx.txHash, 6, 4)}</span>
+                                  <ArrowUpRight className="h-3.5 w-3.5" />
+                                </a>
+                              </td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+
+                    <div className="divide-y divide-[var(--rule)] sm:hidden">
+                      {state.genesisTransactions.slice(-6).reverse().map((tx) => (
+                        <div key={tx.txHash} className="space-y-2 px-4 py-3">
+                          <div className="text-sm font-medium text-[var(--text)]">
+                            {tx.description}
+                          </div>
+                          <div className="flex items-center justify-between gap-2 text-xs">
+                            <span className="bv-pill pos">Settled</span>
+                            <div className="flex items-center gap-3">
+                              <span className="font-mono-num text-[var(--muted)]">
+                                #{tx.ledger}
+                              </span>
+                              <a
+                                href={tx.explorerUrl}
+                                target="_blank"
+                                rel="noreferrer"
+                                className="font-mono-num inline-flex items-center gap-1 text-[#1d5fbf] hover:underline"
+                              >
+                                <span>{shortAddr(tx.txHash, 6, 4)}</span>
+                                <ArrowUpRight className="h-3.5 w-3.5" />
+                              </a>
+                            </div>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  </section>
+                </div>
+              )}
+
+              {/* ======================= AGENT ACCOUNTS PAGE ======================= */}
+              {page === 'accounts' && (
+                <div className="space-y-4">
+                  <div className="flex flex-wrap items-end justify-between gap-4 pb-1">
+                    <div>
+                      <h1 className="text-2xl font-semibold tracking-tight text-[var(--text)]">
+                        Virtual Agent Accounts
+                      </h1>
+                      <p className="mt-1 text-sm text-[var(--muted)]">
+                        Each sub-account maps to an isolated Stellar CAP-0084 muxed address (
+                        <code className="font-mono-num text-xs">W...</code>) inside one vault.
+                      </p>
+                    </div>
+
+                    <button
+                      type="button"
+                      disabled={!state.interactiveDemoReady || busyAction !== null}
+                      onClick={() => setShowNewAgent((v) => !v)}
+                      className="bv-btn-primary"
+                    >
+                      <Plus className="h-4 w-4" />
+                      <span>New Agent Account</span>
+                    </button>
+                  </div>
+
+                  {showNewAgent && (
+                    <div className="bv-panel p-5">
+                      <div className="mb-3 text-sm font-semibold text-[var(--text)]">
+                        Create &amp; Fund Virtual Sub-Account on Stellar Testnet
+                      </div>
+                      <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+                        <label className="block text-xs">
+                          <span className="font-medium text-[var(--muted)]">Account Name</span>
+                          <input
+                            value={newLabel}
+                            onChange={(e) => setNewLabel(e.target.value)}
+                            className="mt-1 h-9 w-full rounded-md border border-[var(--control)] bg-white px-2.5 text-sm"
+                          />
+                        </label>
+                        <label className="block text-xs">
+                          <span className="font-medium text-[var(--muted)]">Per-Tx Cap (XLM)</span>
+                          <input
+                            type="number"
+                            value={newPerTx}
+                            onChange={(e) => setNewPerTx(e.target.value)}
+                            className="mt-1 h-9 w-full rounded-md border border-[var(--control)] bg-white px-2.5 text-sm"
+                          />
+                        </label>
+                        <label className="block text-xs">
+                          <span className="font-medium text-[var(--muted)]">Window Cap (XLM)</span>
+                          <input
+                            type="number"
+                            value={newWindow}
+                            onChange={(e) => setNewWindow(e.target.value)}
+                            className="mt-1 h-9 w-full rounded-md border border-[var(--control)] bg-white px-2.5 text-sm"
+                          />
+                        </label>
+                        <label className="block text-xs">
+                          <span className="font-medium text-[var(--muted)]">Initial Fund (XLM)</span>
+                          <input
+                            type="number"
+                            value={newDeposit}
+                            onChange={(e) => setNewDeposit(e.target.value)}
+                            className="mt-1 h-9 w-full rounded-md border border-[var(--control)] bg-white px-2.5 text-sm"
+                          />
+                        </label>
+                      </div>
+                      <div className="mt-4 flex justify-end gap-2">
+                        <button
+                          type="button"
+                          onClick={() => setShowNewAgent(false)}
+                          className="bv-btn-secondary"
+                        >
+                          Cancel
+                        </button>
+                        <button
+                          type="button"
+                          onClick={createAgent}
+                          disabled={busyAction !== null}
+                          className="bv-btn-primary"
+                        >
+                          {busyAction === 'create-agent' ? 'Deploying...' : 'Create & Fund'}
+                        </button>
+                      </div>
+                    </div>
+                  )}
+
+                  <div className="bv-panel overflow-hidden">
+                    <div className="bv-table-wrap">
+                      <table className="bv-table">
+                        <thead>
+                          <tr>
+                            <th>Agent</th>
+                            <th>Status</th>
+                            <th>Muxed Address</th>
+                            <th className="n">Per-Tx Cap</th>
+                            <th className="n">Window Usage</th>
+                            <th className="n">Balance</th>
+                            <th className="n">Actions</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {state.agents.map((agent) => (
+                            <tr key={agent.id}>
+                              <td>
+                                <div className="font-medium text-[var(--text)]">
+                                  {agentDisplayName(agent.label)}
+                                </div>
+                                <div className="text-xs text-[var(--muted)]">
+                                  ID #{agent.id} ·{' '}
+                                  {agent.restrictRecipient ? 'Merchant allowlist' : 'Open scope'}
+                                </div>
+                              </td>
+                              <td>
+                                <span className={`bv-pill ${agent.active ? 'pos' : 'neg'}`}>
+                                  {agent.active ? 'Active' : 'Paused'}
+                                </span>
+                              </td>
+                              <td>
+                                <div className="flex items-center gap-1.5">
+                                  <code className="font-mono-num text-xs text-[var(--muted)]">
+                                    {shortAddr(agent.muxedAddress, 8, 6)}
+                                  </code>
+                                  <button
+                                    type="button"
+                                    aria-label={`Copy address for ${agent.label}`}
+                                    onClick={() => copyValue(agent.muxedAddress)}
+                                    className="inline-flex h-7 w-7 items-center justify-center rounded border border-[var(--border)] bg-[var(--raised)] text-[var(--muted)] hover:text-[var(--text)]"
+                                  >
+                                    {copiedText === agent.muxedAddress ? (
+                                      <Check className="h-3.5 w-3.5 text-[var(--positive)]" />
+                                    ) : (
+                                      <Copy className="h-3.5 w-3.5" />
+                                    )}
+                                  </button>
+                                </div>
+                              </td>
+                              <td className="n num text-[var(--text)]">
+                                {agent.perTxLimitXlm.toFixed(1)} XLM
+                              </td>
+                              <td className="n num text-[var(--muted)]">
+                                {agent.windowSpentXlm.toFixed(1)} / {agent.windowLimitXlm} XLM
+                              </td>
+                              <td className="n num font-bold text-[var(--text)]">
+                                {agent.balanceXlm.toFixed(2)} XLM
+                              </td>
+                              <td className="n">
+                                <div className="inline-flex items-center gap-1.5">
+                                  <button
+                                    type="button"
+                                    onClick={() => openPolicyEditor(agent)}
+                                    disabled={!state.interactiveDemoReady || busyAction !== null}
+                                    className="bv-btn-secondary h-8 px-2.5 text-xs"
+                                  >
+                                    <SlidersHorizontal className="h-3.5 w-3.5" />
+                                    <span>Limits</span>
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => runMuxedDeposit(agent.id, 10)}
+                                    disabled={!state.interactiveDemoReady || busyAction !== null}
+                                    className="bv-btn-secondary h-8 px-2.5 text-xs"
+                                  >
+                                    <Plus className="h-3.5 w-3.5" />
+                                    <span>
+                                      {busyAction === `deposit-${agent.id}` ? '...' : '10 XLM'}
+                                    </span>
+                                  </button>
+                                </div>
+                              </td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+
+                    {editingAgentId !== null && (
+                      <div className="border-t border-[var(--border)] bg-[var(--raised)] p-5">
+                        <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+                          <span className="text-sm font-semibold text-[var(--text)]">
+                            Edit Limits for Agent #{editingAgentId} (Signed via ML-DSA-65)
+                          </span>
+                          <label className="flex items-center gap-2 text-xs font-medium text-[var(--text)]">
+                            <input
+                              type="checkbox"
+                              checked={policyActive}
+                              onChange={(e) => setPolicyActive(e.target.checked)}
+                            />
+                            Agent active
+                          </label>
+                        </div>
+                        <div className="grid max-w-md grid-cols-2 gap-3">
+                          <label className="text-xs">
+                            <span className="font-medium text-[var(--muted)]">Per-Tx Cap (XLM)</span>
+                            <input
+                              type="number"
+                              value={policyPerTx}
+                              onChange={(e) => setPolicyPerTx(e.target.value)}
+                              className="mt-1 h-9 w-full rounded-md border border-[var(--control)] bg-white px-2.5 text-sm"
+                            />
+                          </label>
+                          <label className="text-xs">
+                            <span className="font-medium text-[var(--muted)]">Window Cap (XLM)</span>
+                            <input
+                              type="number"
+                              value={policyWindow}
+                              onChange={(e) => setPolicyWindow(e.target.value)}
+                              className="mt-1 h-9 w-full rounded-md border border-[var(--control)] bg-white px-2.5 text-sm"
+                            />
+                          </label>
+                        </div>
+                        <div className="mt-4 flex gap-2">
+                          <button
+                            type="button"
+                            onClick={() => savePolicy(editingAgentId)}
+                            disabled={busyAction !== null}
+                            className="bv-btn-primary"
+                          >
+                            {busyAction === `policy-${editingAgentId}`
+                              ? 'Signing ML-DSA-65...'
+                              : 'Save On-Chain'}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setEditingAgentId(null)}
+                            className="bv-btn-secondary"
+                          >
+                            Cancel
+                          </button>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                </div>
+              )}
+
+              {/* ======================= X402 PAYMENTS PAGE ======================= */}
+              {page === 'payments' && (
+                <div className="space-y-4">
+                  <div className="flex flex-wrap items-end justify-between gap-4 pb-1">
+                    <div>
+                      <h1 className="text-2xl font-semibold tracking-tight text-[var(--text)]">
+                        x402 API Payments
+                      </h1>
+                      <p className="mt-1 text-sm text-[var(--muted)]">
+                        Execute a real HTTP 402 paywall challenge, settle on Stellar Testnet, and
+                        receive the verified API payload.
+                      </p>
+                    </div>
+                  </div>
+
+                  <div className="bv-panel p-5">
+                    <div className="flex flex-wrap items-end gap-4">
+                      <label className="block text-xs">
+                        <span className="font-medium text-[var(--muted)]">Paying Agent</span>
+                        <select
+                          value={selectedAgentId}
+                          onChange={(e) => setSelectedAgentId(Number(e.target.value))}
+                          className="mt-1 block h-9 rounded-md border border-[var(--control)] bg-white px-3 text-sm text-[var(--text)]"
+                        >
+                          {state.agents.map((a) => (
+                            <option key={a.id} value={a.id}>
+                              #{a.id} {agentDisplayName(a.label)} ({a.balanceXlm.toFixed(2)} XLM)
+                            </option>
+                          ))}
+                        </select>
+                      </label>
+
+                      <div className="text-xs">
+                        <span className="block font-medium text-[var(--muted)]">API Feed Tier</span>
+                        <div className="mt-1 inline-flex rounded-md border border-[var(--control)] bg-[var(--raised)] p-0.5">
                           <button
                             type="button"
                             onClick={() => setSelectedTier('standard')}
-                            className={`min-h-[34px] rounded-md px-3 py-1.5 font-medium ${
+                            className={`h-8 rounded border px-3 text-xs font-medium ${
                               selectedTier === 'standard'
-                                ? 'bg-[var(--bg-elevated)] text-white'
-                                : 'text-[var(--label-3)] hover:text-white'
+                                ? 'border-[var(--border)] bg-white text-[var(--text)]'
+                                : 'border-transparent text-[var(--muted)]'
                             }`}
                           >
                             Standard (1.5 XLM)
@@ -912,120 +1210,155 @@ export default function App() {
                           <button
                             type="button"
                             onClick={() => setSelectedTier('deep')}
-                            className={`min-h-[34px] rounded-md px-3 py-1.5 font-medium ${
+                            className={`h-8 rounded border px-3 text-xs font-medium ${
                               selectedTier === 'deep'
-                                ? 'bg-[var(--bg-elevated)] text-white'
-                                : 'text-[var(--label-3)] hover:text-white'
+                                ? 'border-[var(--border)] bg-white text-[var(--text)]'
+                                : 'border-transparent text-[var(--muted)]'
                             }`}
                           >
                             Deep Feed (3.5 XLM)
                           </button>
                         </div>
-
-                        <button
-                          type="button"
-                          onClick={runX402Flow}
-                          disabled={
-                            !state.interactiveDemoReady || busyAction !== null || !selectedAgent
-                          }
-                          className="inline-flex min-h-[40px] items-center gap-2 rounded-lg bg-[var(--accent-fill)] px-4 py-2 text-xs font-semibold text-white hover:bg-[var(--accent-fill-hover)] disabled:opacity-40"
-                        >
-                          <Zap className="h-4 w-4" />
-                          {busyAction === 'x402'
-                            ? 'Settling on Testnet...'
-                            : `Pay via x402 (#${selectedAgent?.id ?? 101})`}
-                        </button>
                       </div>
+
+                      <button
+                        type="button"
+                        onClick={() => runX402Flow(false)}
+                        disabled={!state.interactiveDemoReady || busyAction !== null}
+                        className="bv-btn-primary"
+                      >
+                        <Zap className="h-3.5 w-3.5" />
+                        <span>
+                          {busyAction === 'x402' ? 'Settling on Stellar...' : 'Execute x402 Call'}
+                        </span>
+                      </button>
                     </div>
 
-                    <div aria-live="polite" className="min-h-[210px]">
+                    <div aria-live="polite" className="mt-5 border-t border-[var(--border)] pt-5">
                       {x402Result ? (
                         x402Result.blocked ? (
-                          <div className="rounded-xl border border-red-500/40 bg-black/50 p-4 text-sm text-[var(--red)]">
+                          <div className="rounded-md border border-[#f5c2c7] bg-[var(--pill-neg-bg)] p-4 text-sm text-[var(--pill-neg-ink)]">
                             <div className="flex items-center gap-2 font-semibold">
                               <ShieldAlert className="h-4 w-4" />
-                              Blocked on-chain by BellVault policy
+                              Payment blocked on-chain by vault policy
                             </div>
-                            <p className="mt-1 text-xs text-[var(--label-2)]">
-                              {x402Result.contractError?.name}
-                            </p>
+                            <p className="mt-1 text-xs">{x402Result.contractError?.name}</p>
                           </div>
                         ) : x402Result.error ? (
-                          <div className="rounded-xl border border-red-500/40 bg-black/50 p-4 text-sm text-[var(--red)]">
+                          <div className="rounded-md border border-[#f5c2c7] bg-[var(--pill-neg-bg)] p-4 text-sm text-[var(--pill-neg-ink)]">
                             {x402Result.error}
                           </div>
                         ) : (
-                          <div className="space-y-3 rounded-xl border border-[var(--separator)] bg-black/50 p-4 text-xs">
-                            <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
-                              <div className="rounded-lg bg-[var(--bg-cell)] p-2.5">
-                                <div className="text-[var(--label-3)]">1. Challenge</div>
-                                <div className="mt-0.5 font-semibold text-[var(--amber)]">
-                                  HTTP {x402Result.step1HttpStatus}
+                          <div className="space-y-4">
+                            <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+                              <div className="rounded-md border border-[var(--border)] bg-[var(--raised)] p-3.5">
+                                <div className="text-xs text-[var(--muted)]">1. API Response</div>
+                                <div className="mt-1 text-base font-semibold text-[var(--warning)]">
+                                  HTTP {x402Result.step1HttpStatus} Payment Required
                                 </div>
-                                <div className="font-hash text-[var(--label-2)]">
-                                  {x402Result.step1Challenge?.amountXlm} XLM due
+                                <div className="num mt-0.5 text-xs text-[var(--muted)]">
+                                  Invoice: {x402Result.step1Challenge?.amountXlm} XLM
                                 </div>
                               </div>
-                              <div className="rounded-lg bg-[var(--bg-cell)] p-2.5">
-                                <div className="text-[var(--label-3)]">2. Stellar Ledger</div>
-                                <div className="mt-0.5 font-semibold text-white">
-                                  #{x402Result.step2Payment?.ledger}
+
+                              <div className="rounded-md border border-[var(--border)] bg-[var(--raised)] p-3.5">
+                                <div className="text-xs text-[var(--muted)]">
+                                  2. Stellar Settlement
+                                </div>
+                                <div className="num mt-1 text-base font-semibold text-[var(--text)]">
+                                  Ledger #{x402Result.step2Payment?.ledger}
                                 </div>
                                 <a
                                   href={x402Result.step2Payment?.explorerUrl}
                                   target="_blank"
                                   rel="noreferrer"
-                                  className="font-hash inline-flex items-center gap-1 text-[var(--accent-text)] underline"
+                                  className="font-mono-num mt-0.5 inline-flex items-center gap-1 text-xs text-[#1d5fbf] hover:underline"
                                 >
-                                  {shortAddr(x402Result.step2Payment?.txHash || '', 6, 4)}
-                                  <ExternalLink className="h-3 w-3" />
+                                  <span>{shortAddr(x402Result.step2Payment?.txHash || '', 8, 6)}</span>
+                                  <ArrowUpRight className="h-3.5 w-3.5" />
                                 </a>
                               </div>
-                              <div className="rounded-lg bg-[var(--bg-cell)] p-2.5">
-                                <div className="text-[var(--label-3)]">3. Verified</div>
-                                <div className="mt-0.5 font-semibold text-[var(--green)]">
+
+                              <div className="rounded-md border border-[var(--border)] bg-[var(--raised)] p-3.5">
+                                <div className="text-xs text-[var(--muted)]">3. Verified API Response</div>
+                                <div className="mt-1 text-base font-semibold text-[var(--positive)]">
                                   HTTP {x402Result.step3HttpStatus} OK
                                 </div>
-                                <div className="text-[var(--label-2)]">Receipt on-chain</div>
+                                <div className="mt-0.5 text-xs text-[var(--muted)]">
+                                  On-chain receipt verified
+                                </div>
                               </div>
                             </div>
 
-                            <pre className="font-hash max-h-40 max-w-full overflow-auto rounded-lg bg-[var(--bg-cell)] p-3 text-xs leading-relaxed text-[var(--label-2)]">
-                              {JSON.stringify(x402Result.step3Unlocked?.data, null, 2)}
-                            </pre>
+                            <div>
+                              <button
+                                type="button"
+                                onClick={() => setShowRawJson((v) => !v)}
+                                className="inline-flex items-center gap-1.5 text-xs font-medium text-[var(--muted)] hover:text-[var(--text)]"
+                              >
+                                {showRawJson ? (
+                                  <ChevronDown className="h-3.5 w-3.5" />
+                                ) : (
+                                  <ChevronRight className="h-3.5 w-3.5" />
+                                )}
+                                <span>{showRawJson ? 'Hide API payload' : 'Inspect unlocked payload'}</span>
+                              </button>
+
+                              {showRawJson && (
+                                <pre className="font-mono-num mt-2 max-h-56 overflow-auto rounded-md border border-[var(--border)] bg-[var(--raised)] p-3.5 text-xs text-[var(--text)]">
+                                  {JSON.stringify(x402Result.step3Unlocked?.data, null, 2)}
+                                </pre>
+                              )}
+                            </div>
                           </div>
                         )
                       ) : (
-                        <div className="flex h-full min-h-[210px] items-center justify-center rounded-xl border border-dashed border-[var(--separator)] px-6 text-center text-xs text-[var(--label-3)]">
-                          Click &ldquo;Pay via x402&rdquo; to execute a real 3-step HTTP 402 →
-                          Stellar Testnet → HTTP 200 settlement.
-                        </div>
+                        <p className="text-sm text-[var(--muted)]">
+                          Select an agent and click <strong>Execute x402 Call</strong> to observe a
+                          live HTTP 402 settlement on Stellar Testnet.
+                        </p>
                       )}
                     </div>
                   </div>
-                )}
+                </div>
+              )}
 
-                {/* TAB 2: Adversarial & Replay Stress Lab */}
-                {activeTab === 'attacks' && (
-                  <div className="flex flex-1 flex-col justify-between space-y-4">
-                    <div>
-                      <h2 className="font-display text-lg font-semibold text-white">
-                        Adversarial Guardrail Stress Tests
+              {/* ======================= SECURITY & FREEZE PAGE ======================= */}
+              {page === 'security' && (
+                <div className="space-y-6">
+                  <div>
+                    <h1 className="text-2xl font-semibold tracking-tight text-[var(--text)]">
+                      Security &amp; Post-Quantum Controls
+                    </h1>
+                    <p className="mt-1 text-sm text-[var(--muted)]">
+                      Test on-chain spending guardrails against simulated attacks, or freeze the
+                      treasury using NIST FIPS 204 ML-DSA-65 signatures.
+                    </p>
+                  </div>
+
+                  {/* Settings-style 2-column row 1: Adversarial Tests */}
+                  <div className="grid grid-cols-1 gap-6 border-t border-[var(--border)] pt-6 lg:grid-cols-12">
+                    <div className="lg:col-span-4">
+                      <h2 className="text-base font-semibold text-[var(--text)]">
+                        Spending Guardrail Stress Lab
                       </h2>
-                      <p className="mt-1 text-sm text-[var(--label-2)]">
-                        Simulate compromised calls from Agent #{selectedAgent?.id ?? 101} directly
-                        against Stellar Testnet. Soroban rejects every violation on-chain.
+                      <p className="mt-1 text-sm text-[var(--muted)]">
+                        Fires unauthorized transactions from{' '}
+                        <strong>{agentDisplayName(selectedAgent?.label || 'RESEARCH')}</strong>{' '}
+                        straight to Stellar Testnet to prove Soroban rejects them before funds move.
                       </p>
+                    </div>
 
-                      <div className="mt-4 grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+                    <div className="bv-panel p-5 lg:col-span-8">
+                      <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
                         <button
                           type="button"
                           onClick={() => runAttack('over_cap')}
                           disabled={!state.interactiveDemoReady || busyAction !== null}
-                          className="flex min-h-[44px] items-center justify-between rounded-xl bg-[var(--bg-fill)] px-3.5 py-2.5 text-left text-xs font-medium text-white hover:bg-[var(--bg-elevated)] disabled:opacity-40"
+                          className="bv-btn-secondary h-11 justify-between px-3.5"
                         >
-                          <span>25 XLM single-call drain</span>
-                          <span className="font-hash text-[var(--red)]">
+                          <span>Single-call 25 XLM drain</span>
+                          <span className="bv-pill neg">
                             {busyAction === 'attack-over_cap' ? '...' : 'Error #8'}
                           </span>
                         </button>
@@ -1034,10 +1367,10 @@ export default function App() {
                           type="button"
                           onClick={() => runAttack('rogue_recipient')}
                           disabled={!state.interactiveDemoReady || busyAction !== null}
-                          className="flex min-h-[44px] items-center justify-between rounded-xl bg-[var(--bg-fill)] px-3.5 py-2.5 text-left text-xs font-medium text-white hover:bg-[var(--bg-elevated)] disabled:opacity-40"
+                          className="bv-btn-secondary h-11 justify-between px-3.5"
                         >
-                          <span>Divert to attacker wallet</span>
-                          <span className="font-hash text-[var(--red)]">
+                          <span>Transfer to unapproved wallet</span>
+                          <span className="bv-pill neg">
                             {busyAction === 'attack-rogue_recipient' ? '...' : 'Error #10'}
                           </span>
                         </button>
@@ -1046,10 +1379,10 @@ export default function App() {
                           type="button"
                           onClick={() => runAttack('invoice_replay')}
                           disabled={!state.interactiveDemoReady || busyAction !== null}
-                          className="flex min-h-[44px] items-center justify-between rounded-xl bg-[var(--bg-fill)] px-3.5 py-2.5 text-left text-xs font-medium text-white hover:bg-[var(--bg-elevated)] disabled:opacity-40"
+                          className="bv-btn-secondary h-11 justify-between px-3.5"
                         >
-                          <span>Replay settled invoice</span>
-                          <span className="font-hash text-[var(--red)]">
+                          <span>Replay paid x402 invoice</span>
+                          <span className="bv-pill neg">
                             {busyAction === 'attack-invoice_replay' ? '...' : 'Error #15'}
                           </span>
                         </button>
@@ -1058,145 +1391,138 @@ export default function App() {
                           type="button"
                           onClick={() => runAttack('while_frozen')}
                           disabled={!state.interactiveDemoReady || busyAction !== null}
-                          className="flex min-h-[44px] items-center justify-between rounded-xl bg-[var(--bg-fill)] px-3.5 py-2.5 text-left text-xs font-medium text-white hover:bg-[var(--bg-elevated)] disabled:opacity-40"
+                          className="bv-btn-secondary h-11 justify-between px-3.5"
                         >
-                          <span>Pay while vault frozen</span>
-                          <span className="font-hash text-[var(--amber)]">
+                          <span>Attempt payment while frozen</span>
+                          <span className="bv-pill warn">
                             {busyAction === 'attack-while_frozen' ? '...' : 'Error #3'}
                           </span>
                         </button>
                       </div>
-                    </div>
 
-                    <div aria-live="polite" className="min-h-[160px]">
-                      {attackResult ? (
-                        <div className="rounded-xl border border-[var(--separator)] bg-black/50 p-4 text-xs">
-                          <div
-                            className={`flex items-center gap-2 text-sm font-semibold ${
-                              attackResult.blocked ? 'text-[var(--green)]' : 'text-[var(--amber)]'
-                            }`}
-                          >
+                      {attackResult && (
+                        <div
+                          aria-live="polite"
+                          className="mt-4 rounded-md border border-[var(--border)] bg-[var(--raised)] p-4 text-xs"
+                        >
+                          <div className="flex items-center gap-2 text-sm font-semibold text-[var(--text)]">
                             {attackResult.blocked ? (
                               <>
-                                <CheckCircle2 className="h-4 w-4" />
-                                Attack blocked on-chain by Soroban
+                                <CheckCircle2 className="h-4 w-4 text-[var(--positive)]" />
+                                <span>Blocked on-chain by Stellar Soroban</span>
                               </>
                             ) : (
                               <>
-                                <ShieldAlert className="h-4 w-4" />
-                                Call permitted under current policy
+                                <ShieldAlert className="h-4 w-4 text-[var(--warning)]" />
+                                <span>Transaction permitted under current policy</span>
                               </>
                             )}
                           </div>
-                          <p className="mt-1.5 text-sm text-[var(--label-2)]">
-                            {attackResult.scenario}
-                          </p>
+                          <p className="mt-1 text-sm text-[var(--muted)]">{attackResult.scenario}</p>
                           {attackResult.contractError && (
-                            <div className="font-hash mt-3 rounded-lg bg-[var(--bg-cell)] px-3 py-2 text-xs text-[var(--red)]">
+                            <div className="font-mono-num mt-2 text-xs text-[var(--negative)]">
                               Error(Contract, #{attackResult.contractError.code ?? '?'}) —{' '}
                               {attackResult.contractError.name}
                             </div>
                           )}
-                          {attackResult.error && (
-                            <p className="mt-2 text-[var(--red)]">{attackResult.error}</p>
-                          )}
-                        </div>
-                      ) : (
-                        <div className="flex h-full min-h-[160px] items-center justify-center rounded-xl border border-dashed border-[var(--separator)] px-6 text-center text-xs text-[var(--label-3)]">
-                          Choose any attack vector above to prove Stellar Testnet rejects unauthorized
-                          drains before any funds move.
                         </div>
                       )}
                     </div>
                   </div>
-                )}
 
-                {/* TAB 3: CAP-0087 Post-Quantum Governance */}
-                {activeTab === 'quantum' && (
-                  <div className="flex flex-1 flex-col justify-between space-y-4">
-                    <div>
-                      <h2 className="font-display text-lg font-semibold text-white">
-                        Post-Quantum Root Governance (CAP-0087)
+                  {/* Settings-style 2-column row 2: Post-Quantum Root Authority */}
+                  <div className="grid grid-cols-1 gap-6 border-t border-[var(--border)] pt-6 lg:grid-cols-12">
+                    <div className="lg:col-span-4">
+                      <h2 className="text-base font-semibold text-[var(--text)]">
+                        Post-Quantum Root Lock
                       </h2>
-                      <p className="mt-1 text-sm text-[var(--label-2)]">
-                        Emergency freeze and recovery require a live 3,309-byte FIPS 204 ML-DSA-65
-                        signature verified natively by Stellar Protocol 30 validators.
+                      <p className="mt-1 text-sm text-[var(--muted)]">
+                        High-privilege vault freezes and fund recovery require a 3,309-byte FIPS 204
+                        ML-DSA-65 signature checked natively by Stellar Protocol 30 validators.
                       </p>
-
-                      <dl className="mt-4 space-y-2 rounded-xl bg-black/50 p-3.5 text-xs">
+                      <dl className="mt-3 space-y-1 text-xs text-[var(--muted)]">
                         <div className="flex justify-between">
-                          <dt className="text-[var(--label-3)]">Algorithm</dt>
-                          <dd className="font-medium text-white">NIST FIPS 204 ML-DSA-65</dd>
+                          <dt>Key Size</dt>
+                          <dd className="font-mono-num text-[var(--text)]">
+                            {state.pqPublicKeyBytes} bytes
+                          </dd>
                         </div>
                         <div className="flex justify-between">
-                          <dt className="text-[var(--label-3)]">Domain context</dt>
-                          <dd className="font-hash text-[var(--accent-text)]">{state.pqContext}</dd>
-                        </div>
-                        <div className="flex justify-between">
-                          <dt className="text-[var(--label-3)]">Public key</dt>
-                          <dd className="font-hash text-[var(--label-2)]">
-                            {state.pqPublicKeyBytes} B ({state.pqPublicKeyPrefix.slice(0, 12)}...)
+                          <dt>Replay Nonce</dt>
+                          <dd className="font-mono-num text-[var(--text)]">
+                            #{state.config.pqNonce}
                           </dd>
                         </div>
                       </dl>
+                    </div>
 
-                      <div className="mt-4 grid grid-cols-1 gap-2.5 sm:grid-cols-3">
-                        {!state.config.frozen ? (
-                          <button
-                            type="button"
-                            onClick={() => runPqFreeze(true, false)}
-                            disabled={!state.interactiveDemoReady || busyAction !== null}
-                            className="inline-flex min-h-[40px] items-center justify-center gap-1.5 rounded-lg bg-[var(--red-fill)] px-3 py-2 text-xs font-semibold text-white hover:opacity-90 disabled:opacity-40"
-                          >
-                            <Lock className="h-4 w-4" />
-                            {busyAction === 'pq-freeze' ? 'Signing...' : 'PQ Freeze'}
-                          </button>
-                        ) : (
-                          <button
-                            type="button"
-                            onClick={() => runPqFreeze(false, false)}
-                            disabled={!state.interactiveDemoReady || busyAction !== null}
-                            className="inline-flex min-h-[40px] items-center justify-center gap-1.5 rounded-lg bg-[var(--green)] px-3 py-2 text-xs font-semibold text-black hover:opacity-90 disabled:opacity-40"
-                          >
-                            <Unlock className="h-4 w-4" />
-                            {busyAction === 'pq-freeze' ? 'Signing...' : 'PQ Unfreeze'}
-                          </button>
-                        )}
+                    <div className="bv-panel p-5 lg:col-span-8">
+                      <div className="flex flex-wrap gap-2.5">
+                        <button
+                          type="button"
+                          onClick={() => runPqFreeze(!state.config.frozen, false)}
+                          disabled={!state.interactiveDemoReady || busyAction !== null}
+                          className="bv-btn-primary"
+                        >
+                          {state.config.frozen ? (
+                            <>
+                              <ShieldCheck className="h-3.5 w-3.5" />
+                              <span>
+                                {busyAction === 'pq-freeze' ? 'Signing...' : 'Unfreeze Vault'}
+                              </span>
+                            </>
+                          ) : (
+                            <>
+                              <Lock className="h-3.5 w-3.5" />
+                              <span>
+                                {busyAction === 'pq-freeze' ? 'Signing...' : 'Freeze All Spending'}
+                              </span>
+                            </>
+                          )}
+                        </button>
 
                         <button
                           type="button"
                           onClick={() => runPqFreeze(!state.config.frozen, true)}
                           disabled={!state.interactiveDemoReady || busyAction !== null}
-                          className="inline-flex min-h-[40px] items-center justify-center gap-1.5 rounded-lg bg-[var(--bg-fill)] px-3 py-2 text-xs font-medium text-white hover:bg-[var(--bg-elevated)] disabled:opacity-40"
+                          className="bv-btn-secondary"
                         >
-                          <Terminal className="h-4 w-4 text-[var(--accent-text)]" />
-                          {busyAction === 'pq-tamper' ? 'Testing...' : 'Tamper 1B Sig'}
+                          <KeyRound className="h-3.5 w-3.5" />
+                          <span>
+                            {busyAction === 'pq-tamper'
+                              ? 'Verifying...'
+                              : 'Test Tampered Signature'}
+                          </span>
                         </button>
 
                         <button
                           type="button"
                           onClick={runPqWithdraw}
                           disabled={!state.interactiveDemoReady || busyAction !== null}
-                          className="inline-flex min-h-[40px] items-center justify-center gap-1.5 rounded-lg bg-[var(--bg-fill)] px-3 py-2 text-xs font-medium text-[var(--amber)] hover:bg-[var(--bg-elevated)] disabled:opacity-40"
+                          className="bv-btn-secondary"
                         >
-                          <ArrowDownToLine className="h-4 w-4" />
-                          {busyAction === 'pq-withdraw' ? 'Recovering...' : 'Recover 5 XLM'}
+                          <ArrowDownToLine className="h-3.5 w-3.5" />
+                          <span>
+                            {busyAction === 'pq-withdraw'
+                              ? 'Recovering...'
+                              : 'Recover 5 XLM to Owner'}
+                          </span>
                         </button>
                       </div>
-                    </div>
 
-                    <div aria-live="polite" className="min-h-[120px]">
-                      {pqResult ? (
-                        <div className="rounded-xl border border-[var(--separator)] bg-black/50 p-4 text-xs">
+                      {pqResult && (
+                        <div
+                          aria-live="polite"
+                          className="mt-4 rounded-md border border-[var(--border)] bg-[var(--raised)] p-4 text-xs"
+                        >
                           {pqResult.ok ? (
                             <div>
-                              <div className="flex items-center gap-2 text-sm font-semibold text-[var(--green)]">
-                                <KeyRound className="h-4 w-4" />
+                              <div className="font-semibold text-[var(--positive)]">
                                 {pqResult.customTitle ||
                                   'ML-DSA-65 signature verified natively on Stellar Testnet'}
                               </div>
-                              <p className="mt-1 text-[var(--label-2)]">
-                                {pqResult.signatureBytes}-byte FIPS 204 signature accepted at nonce #
+                              <p className="mt-1 text-[var(--muted)]">
+                                {pqResult.signatureBytes}-byte signature verified at nonce #
                                 {pqResult.nonce}.
                               </p>
                               {pqResult.tx?.explorerUrl && (
@@ -1204,118 +1530,147 @@ export default function App() {
                                   href={pqResult.tx.explorerUrl}
                                   target="_blank"
                                   rel="noreferrer"
-                                  className="font-hash mt-2 inline-flex items-center gap-1 text-[var(--accent-text)] underline"
+                                  className="font-mono-num mt-1.5 inline-flex items-center gap-1 text-[#1d5fbf] hover:underline"
                                 >
-                                  View TX {shortAddr(pqResult.tx.txHash || '', 10, 8)}
-                                  <ExternalLink className="h-3.5 w-3.5" />
+                                  <span>{shortAddr(pqResult.tx.txHash || '', 10, 8)}</span>
+                                  <ArrowUpRight className="h-3.5 w-3.5" />
                                 </a>
                               )}
                             </div>
                           ) : pqResult.rejectedByHost ? (
                             <div>
-                              <div className="text-sm font-semibold text-[var(--accent-text)]">
-                                Validator trapped on tampered 3,309-byte signature
+                              <div className="font-semibold text-[var(--text)]">
+                                Validator rejected 1-byte tampered 3,309-byte signature
                               </div>
-                              <p className="mt-1 text-[var(--label-2)]">
-                                Flipped 1 byte → <code className="font-hash">ml_dsa_65_verify</code>{' '}
-                                aborted with{' '}
-                                <code className="font-hash">Error(Crypto, InvalidInput)</code>.
+                              <p className="mt-1 text-[var(--muted)]">
+                                Soroban <code className="font-mono-num">ml_dsa_65_verify</code>{' '}
+                                aborted before state changed.
                               </p>
                             </div>
                           ) : (
-                            <div className="text-[var(--red)]">{pqResult.error}</div>
+                            <div className="text-[var(--negative)]">{pqResult.error}</div>
                           )}
-                        </div>
-                      ) : (
-                        <div className="flex h-full min-h-[120px] items-center justify-center rounded-xl border border-dashed border-[var(--separator)] px-6 text-center text-xs text-[var(--label-3)]">
-                          Freeze the vault, test a tampered post-quantum signature, or recover 5 XLM
-                          even while frozen.
                         </div>
                       )}
                     </div>
                   </div>
-                )}
-              </section>
-            </div>
-
-            {/* Bottom Verified On-Chain Ledger */}
-            <section className="grouped-card mt-6 min-w-0 overflow-hidden p-5 sm:p-6">
-              <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
-                <div className="flex items-center gap-2">
-                  <Activity className="h-4 w-4 text-[var(--accent-text)]" />
-                  <h2 className="font-display text-base font-semibold text-white">
-                    Verified Stellar Testnet Ledger
-                  </h2>
-                </div>
-                <span className="text-xs text-[var(--label-3)]">
-                  Live explorer links on stellar.expert/explorer/testnet
-                </span>
-              </div>
-
-              {state.liveLog.length > 0 && (
-                <div className="mb-4 rounded-xl border border-[var(--separator)] bg-black/50">
-                  {state.liveLog.slice(0, 6).map((item) => (
-                    <div
-                      key={item.id}
-                      className="grouped-row flex flex-wrap items-center justify-between gap-2 px-4 py-2.5 text-xs"
-                    >
-                      <div>
-                        <span className="font-medium text-white">{item.title}</span>
-                        <span className="ml-2 text-[var(--label-3)]">{item.detail}</span>
-                      </div>
-                      {item.explorerUrl && item.txHash && (
-                        <a
-                          href={item.explorerUrl}
-                          target="_blank"
-                          rel="noreferrer"
-                          className="font-hash inline-flex items-center gap-1 text-[var(--accent-text)] hover:underline"
-                        >
-                          {shortAddr(item.txHash, 10, 8)}
-                          <ExternalLink className="h-3.5 w-3.5" />
-                        </a>
-                      )}
-                    </div>
-                  ))}
                 </div>
               )}
 
-              <div className="overflow-x-auto">
-                <table className="w-full border-collapse text-left text-xs">
-                  <thead>
-                    <tr className="border-b border-[var(--separator)] text-[var(--label-3)]">
-                      <th className="py-2.5 pr-4 font-medium">Operation</th>
-                      <th className="py-2.5 pr-4 text-right font-medium">Ledger</th>
-                      <th className="py-2.5 pl-4 text-right font-medium">Transaction hash</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {state.genesisTransactions.map((tx) => (
-                      <tr key={tx.txHash} className="border-b border-[var(--separator)] last:border-b-0">
-                        <td className="py-2.5 pr-4 font-medium text-[var(--label-2)]">
-                          {tx.description}
-                        </td>
-                        <td className="tabular-nums py-2.5 pr-4 text-right text-[var(--label-3)]">
-                          #{tx.ledger}
-                        </td>
-                        <td className="py-2.5 pl-4 text-right">
-                          <a
-                            href={tx.explorerUrl}
-                            target="_blank"
-                            rel="noreferrer"
-                            className="font-hash inline-flex items-center gap-1.5 text-[var(--accent-text)] hover:underline"
+              {/* ======================= LEDGER PAGE ======================= */}
+              {page === 'ledger' && (
+                <div className="space-y-4">
+                  <div>
+                    <h1 className="text-2xl font-semibold tracking-tight text-[var(--text)]">
+                      Verified On-Chain Ledger
+                    </h1>
+                    <p className="mt-1 text-sm text-[var(--muted)]">
+                      Every transaction settled by BellVault on Stellar Testnet.
+                    </p>
+                  </div>
+
+                  {state.liveLog.length > 0 && (
+                    <section className="bv-panel overflow-hidden">
+                      <div className="border-b border-[var(--border)] px-5 py-3 text-sm font-semibold">
+                        Current Session Actions
+                      </div>
+                      <div className="divide-y divide-[var(--rule)]">
+                        {state.liveLog.map((item) => (
+                          <div
+                            key={item.id}
+                            className="flex flex-wrap items-center justify-between gap-2 px-5 py-3 text-xs"
                           >
-                            {shortAddr(tx.txHash, 10, 8)}
-                            <ExternalLink className="h-3.5 w-3.5" />
-                          </a>
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            </section>
-          </>
-        ) : null}
+                            <div>
+                              <span className="font-medium text-[var(--text)]">{item.title}</span>
+                              <span className="ml-2 text-[var(--muted)]">{item.detail}</span>
+                            </div>
+                            {item.explorerUrl && item.txHash && (
+                              <a
+                                href={item.explorerUrl}
+                                target="_blank"
+                                rel="noreferrer"
+                                className="font-mono-num inline-flex items-center gap-1 text-[#1d5fbf] hover:underline"
+                              >
+                                <span>{shortAddr(item.txHash, 8, 6)}</span>
+                                <ArrowUpRight className="h-3.5 w-3.5" />
+                              </a>
+                            )}
+                          </div>
+                        ))}
+                      </div>
+                    </section>
+                  )}
+
+                  <section className="bv-panel overflow-hidden">
+                    <div className="bv-table-wrap hidden sm:block">
+                      <table className="bv-table">
+                        <thead>
+                          <tr>
+                            <th>Operation</th>
+                            <th>Status</th>
+                            <th className="n">Ledger</th>
+                            <th className="n">Explorer</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {state.genesisTransactions.map((tx) => (
+                            <tr key={tx.txHash}>
+                              <td className="font-medium text-[var(--text)]">{tx.description}</td>
+                              <td>
+                                <span className="bv-pill pos">Confirmed</span>
+                              </td>
+                              <td className="n font-mono-num text-xs text-[var(--muted)]">
+                                #{tx.ledger}
+                              </td>
+                              <td className="n">
+                                <a
+                                  href={tx.explorerUrl}
+                                  target="_blank"
+                                  rel="noreferrer"
+                                  className="font-mono-num inline-flex items-center gap-1 text-xs text-[#1d5fbf] hover:underline"
+                                >
+                                  <span>{shortAddr(tx.txHash, 10, 8)}</span>
+                                  <ArrowUpRight className="h-3.5 w-3.5" />
+                                </a>
+                              </td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+
+                    <div className="divide-y divide-[var(--rule)] sm:hidden">
+                      {state.genesisTransactions.map((tx) => (
+                        <div key={tx.txHash} className="space-y-2 px-4 py-3">
+                          <div className="text-sm font-medium text-[var(--text)]">
+                            {tx.description}
+                          </div>
+                          <div className="flex items-center justify-between gap-2 text-xs">
+                            <span className="bv-pill pos">Confirmed</span>
+                            <div className="flex items-center gap-3">
+                              <span className="font-mono-num text-[var(--muted)]">
+                                #{tx.ledger}
+                              </span>
+                              <a
+                                href={tx.explorerUrl}
+                                target="_blank"
+                                rel="noreferrer"
+                                className="font-mono-num inline-flex items-center gap-1 text-[#1d5fbf] hover:underline"
+                              >
+                                <span>{shortAddr(tx.txHash, 8, 6)}</span>
+                                <ArrowUpRight className="h-3.5 w-3.5" />
+                              </a>
+                            </div>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  </section>
+                </div>
+              )}
+            </>
+          ) : null}
+        </div>
       </main>
     </div>
   );

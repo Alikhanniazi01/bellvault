@@ -6,6 +6,8 @@ contracts/bellvault/test_snapshots/
 # Node / Web
 node_modules/
 web/dist/
+**/.vite/
+.taste-skill/
 *.log
 
 # Local Testnet demo secrets & submission notes (NEVER commit!)
