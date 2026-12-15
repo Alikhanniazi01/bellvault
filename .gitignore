@@ -8,7 +8,8 @@ node_modules/
 web/dist/
 *.log
 
-# Local Testnet demo secrets (NEVER commit!)
+# Local Testnet demo secrets & submission notes (NEVER commit!)
 server/.testnet-keys.local.json
+DORAHACKS_SUBMISSION.md
 .env
 .env.*
